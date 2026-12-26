@@ -9,7 +9,7 @@ package controller
 // Adopted from reviewer C of lsn-security's round on 2d669478 (zz_revc26_test.go), adapted to lsn-main's verdict and addendum 1 on
 // 2d669478: two known sentences (S1, S9), the listed blocks (To rotate in lower case, the bearer-only paragraph), the continuation of
 // a 401 that is not Keycloak's, the whole texts of the Admin API's 500, the strip of step d in the gate, the digest taken after the
-// fold, and gofmt.
+// fold, the failure tail of legacyNote (SHOULD 8 of lsn-main's verdict on 8b26bd37), and gofmt.
 
 // Reviewer C of lsn-security's gate on 2d669478 (Q3, Q4). Fake data only (example.org, fake-* names).
 
@@ -158,7 +158,7 @@ func revc26Texts(t *testing.T) map[string]string {
 		"recordReplacedWarning":            recordReplacedWarning,
 		"recordMismatchText":               recordMismatchText,
 		"goneLegacyClauses":                goneLegacyClauses,
-		"foreignLegacyNote":                foreignLegacyNote("url:https://old.example.org"),
+		"foreignLegacyNote":                foreignLegacyNote("url:https://old.example.org", tag32Managed()),
 		"IdentityLeftovers every branch":   tag29EveryLeftoversBranch(t),
 	}
 	for _, m := range []string{"", "own", "url:https://old.example.org"} {
@@ -287,7 +287,8 @@ var revc26Known = []string{
 		"(as for endpointchanged), nothing in keycloak;",
 	// Adapted to S1 and S9 of lsn-main's verdict on 2d669478 (read: "never through an address that still reaches" the Keycloak
 	// that the platform leaves).
-	"otherwise, remove from that lsn-operator, on that keycloak only, at its own address (never through an address that still " +
+	"otherwise, on a keycloak that the operator runs, remove from that lsn-operator, on that keycloak only, at its own address (never " +
+		"through an address that still " +
 		"reaches the keycloak that the platform leaves), the <realm>-realm roles of the realms that the records of this platform's " +
 		"suites do not name, as in step d: strip them before the switch, or give no admin until you have.",
 	"realms %s were recorded on another keycloak than that of suiteplatform %s now, and are in its " +
@@ -301,7 +302,7 @@ var revc26Known = []string{
 		"file scanner waits until you delete it (new keys are generated), a new messages until a namespace " +
 		"admin sets the two annotations of the restore ([backups of the " +
 		"databases](#backups-of-the-databases));",
-	"otherwise, when none of these doubts holds, switch the platform, then follow the step of v0.5 on the new keycloak: its " +
+	"otherwise, when none of the doubts above holds (another platform on a tagged lsn-operator, a copy or a restore, a platform still on v0.5), switch the platform, then follow the step of v0.5 on the new keycloak: its " +
 		"step c deletes the " +
 		"secret <name>-keycloak-operator-client as soon as step d allows, for a new random secret (deleted " +
 		"before the switch, a pass in between makes the client again on the former keycloak with the new " +
@@ -401,6 +402,9 @@ var revc26GateBlocks = map[string]string{
 	"identity.md: To rotate the secret of the client, the operator running on: on a Keyc":      "gate",
 	// The gate added by lsn-main's addendum 1 on 2d669478.
 	"identity.md: A bearer-only client that kept a secret gets 400 invalid_client (\"Bear": "gate",
+	// Added on adoption of lsn-main's addendum 1 on 447957c4 (N1): a rule that keeps a Secret, no order.
+	"identity.md: What the operator cannot check is a note in the message of IdentityRea": "another Secret: never delete the Secret of " +
+		"the initial admin (N1)",
 	"identity.md: To stop the operator, in this order: first revoke every admin of the m":  "the stop: every admin of the master realm is revoked first, so no pass can run the step",
 	"upgrading.md: - An immutable Secret of a Suite stops it (from v0.11.1): a Secret tha": "another Secret: the Secrets of a Suite",
 	"upgrading.md: - A Secret that a Suite writes or reads and does not control (made by ": "another Secret: the Secrets of a Suite",
@@ -522,21 +526,21 @@ var revc26WholeNames = []string{"legacyNote", "legacyNote too many", "legacyNote
 var revc26Whole = map[string]string{
 	"legacyNote": "the client lsn-operator of the operator v0.5 is not deleted yet, so the operator keeps the admins " +
 		"of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak " +
-		"that it runs), the only ones that can delete it: fake: no answer",
+		"that it runs), the only ones that can delete it: fake: no answer" + legacyNextPass,
 	"legacyNote too many": "the client lsn-operator of the operator v0.5 is not deleted yet, so the operator keeps the admins " +
 		"of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak " +
 		"that it runs), the only ones that can delete it: it holds more roles than the operator copies (more " +
 		"than 10000): an admin of Keycloak gives lsn-operator-dev the roles of the client of v0.5 for its " +
 		"realms (identity.md, The client of v0.5 by hand); then delete the client lsn-operator only once no " +
 		"other platform of this Keycloak, of any cluster, may still log in with it; if one may, or you " +
-		"cannot tell, keep it, and tell the owners",
+		"cannot tell, keep it, and tell the owners" + legacyNextPass,
 	"legacyNote own too many": "the client lsn-operator of the operator v0.5 is not deleted yet, so the operator keeps the admins " +
 		"of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak " +
 		"that it runs), the only ones that can delete it: lsn-operator-dev holds 5 roles, more than the " +
 		"operator reads (10000), so it cannot check that lsn-operator-dev holds the roles of the client of " +
 		"v0.5: an admin of Keycloak checks it (identity.md, The client of v0.5 by hand); then delete the " +
 		"client lsn-operator only once no other platform of this Keycloak, of any cluster, may still log in " +
-		"with it; if one may, or you cannot tell, keep it, and tell the owners",
+		"with it; if one may, or you cannot tell, keep it, and tell the owners" + legacyNextPass,
 	"legacyRefusedWhy invalid_request": "the client lsn-operator of the operator v0.5 gets invalid_request, which Keycloak answers when its " +
 		"service-account user is disabled: a stop, most likely; ask who did it, and never enable that user " +
 		"to unblock the move (it lifts the stop for every platform still on v0.5 on that Keycloak, other " +
@@ -589,6 +593,6 @@ func TestRevC26TheStepSectionIsWhole(t *testing.T) {
 	}
 }
 
-// revc26SectionDigest is the SHA-256 of tag26Section, taken after the fold of lsn-main's verdict and addendum 1 on 2d669478, once a
-// person read the section whole: any change of the section needs that reading again, and a new digest.
-const revc26SectionDigest = "79da06926acbeacfdeb5824661ebe52278659c4781e09e57dd48b136334dfc27"
+// revc26SectionDigest is the SHA-256 of tag26Section, taken after the fold of lsn-main's addendum 1 on 447957c4, once a person read
+// the section whole: any change of the section needs that reading again, and a new digest.
+const revc26SectionDigest = "ca45136e773fadd09fb6307582b888c53cf1de5d31925cb537ad305c73af10cd"

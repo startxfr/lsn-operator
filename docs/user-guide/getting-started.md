@@ -302,9 +302,12 @@ Open `https://docs.example.com`, sign in through your realm, create a document, 
 attach an image: it is served through the media proxy of Docs. On path B the operator
 creates no user: add one to the realm `acme` in the Keycloak console first. The initial admin of
 the Secret `dev-keycloak-initial-admin` in `lasuite-dev` is disabled by the operator as soon as its own
-client works (see [Identity](identity.md#the-initial-admin-of-a-managed-keycloak)): make an admin of your
-own for the console before you rely on it, through the console of an admin that works; the Keycloak
-command `bootstrap-admin` only when no admin works, as **The console** of that section says.
+client works (see [Identity](identity.md#the-initial-admin-of-a-managed-keycloak)): make a permanent admin
+for the console before you rely on it, as **The console** of that section says. The Keycloak command
+`bootstrap-admin` wants every node of Keycloak stopped first. Stopping every node stops Keycloak for every
+platform that uses it: tell their owners first; on a Keycloak that the operator runs, the operator keeps
+at least 1 instance, so this guide has no supported step to stop every node there: that route is a
+residual for v0.12.
 
 To remove everything, delete the `Suite`: its app resources go with it.
 

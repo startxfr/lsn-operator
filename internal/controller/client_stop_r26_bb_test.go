@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT
 package controller
 
 // Adopted from reviewer B of lsn-security's round on 2d669478 (zz_revb26b_test.go), adapted to lsn-main's verdict on 2d669478: the
-// gate now opens the reasons of the Admin API, so their verbs are read after it, and its continuation holds the strip of step d.
+// gate now opens the reasons of the Admin API, so their verbs are read after it (the spec asserts that the gate is the prefix and
+// cuts exactly it, R2 N6 of lsn-main's verdict on 8b26bd37), and its continuation holds the strip of step d.
 
 // Reviewer B (code, RBAC and failure modes) of the gate on 2d669478, second file. Fake data only (example.org, "fake" values).
 
@@ -122,11 +123,17 @@ func TestRevB26NoReasonOfTheAdminAPICheckOrdersADeleteWithoutTheGate(t *testing.
 			body := strings.TrimSuffix(why, clause)
 			// Adapted to lsn-main's verdict on 2d669478: the gate now opens this reason, and its own "do not delete the Secret" is
 			// the gate, not an order; the verbs are read after it.
-			if k := strings.Index(body, "step d); otherwise, after the strip of step d, "); k >= 0 {
-				body = body[k:]
+			// The gate is the prefix of the reason, and exactly the gate is cut (R2 N6 of lsn-main's verdict on 8b26bd37).
+			head := stepDGate(tg, creds, sp.Spec.Namespace+"/"+identity.OperatorClientSecretName(sp.Name))
+			head = strings.ToUpper(head[:1]) + head[1:]
+			if !strings.HasPrefix(body, head) {
+				t.Fatalf("%s, mark %q: the reason does not open with the gate: %q", name, mark, body)
 			}
+			// The reading of reviewer B, as given (lsn-main's addendum 1 on 447957c4): only the exact gate, the prefix, is replaced by
+			// its end; nothing before the gate is skipped.
+			body = "step d); otherwise, " + strings.TrimPrefix(body, head)
 			lower := strings.ToLower(body)
-			gate := strings.Index(body, "step d); otherwise, after the strip of step d, ")
+			gate := strings.Index(body, "step d); otherwise, ")
 			for _, verb := range []string{"delete", "regenerate", "give an admin", "restore"} {
 				if i := strings.Index(lower, verb); i >= 0 && (gate < 0 || gate > i) {
 					t.Errorf("%s, mark %q: %q with no gate of step d before it: %q", name, mark, verb, body)

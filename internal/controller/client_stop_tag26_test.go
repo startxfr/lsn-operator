@@ -55,29 +55,28 @@ func TestTheStepOfV05OnAFormerKeycloakIsTheSimpleProcedure(t *testing.T) {
 			"no admin given. A copy or a restore brings back the admins of its source as they were there, an initial admin " +
 			"enabled with the password of `<name>-keycloak-initial-admin` included, and the operator may use it at its first " +
 			"pass, before you can disable it: under the doubt of d, never point the platform, its URL or its Keycloak resource " +
-			"at such a copy or restore; keep it where it is, and tell the owners. On a Keycloak that the operator runs: while a " +
-			"platform other than this one, of any cluster and through any address (its Route or Ingress, a gateway in front of " +
-			"them, or a copy of its data), may log in with a tagged `lsn-operator` there, or you cannot tell, give the operator " +
-			"no admin (**A new bootstrap**) and do not do c; keep the mark, and tell the owners. Giving the operator no admin " +
-			"means: no Secret `<name>-keycloak-bootstrap-admin` in the namespace of the platform (delete one that is there: " +
-			"`KUBERC=off command kubectl -n <namespace> delete secret <name>-keycloak-bootstrap-admin --dry-run=server -o " +
-			"name`, then the same without `--dry-run=server`), and the initial admin of `<name>-keycloak-initial-admin` " +
-			"disabled there with an admin of your own on this Keycloak: through the console of an admin that works; the " +
-			"`bootstrap-admin` command of Keycloak only when no admin works, and then with every node of Keycloak stopped, as " +
-			"its guide says (**The console**); if you have none, keep the mark, give no bootstrap-admin Secret, tell the owners " +
-			"and stop: do not switch a platform to that Keycloak. On a Keycloak that the operator runs, stopping every node " +
-			"stops Keycloak for every platform that uses it, and the operator starts a node again: never stop it for this while " +
-			"another platform may use it, or you cannot tell; then keep the mark, give no bootstrap-admin Secret, tell the " +
-			"owners and stop. On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the " +
-			"owners and stop. Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes from " +
-			"its Secret through `secretKeyRef`, never on a command line. The operator later records the disabled initial admin " +
-			"as retired; under this doubt, do not restore the initial admin in its Secret and give no bootstrap-admin Secret, " +
-			"whatever `IdentityReady` asks; if you cannot make sure, do not switch the platform to that Keycloak. With no " +
-			"records, look in the console of this Keycloak (master realm, Clients): no client `lsn-operator` there, and d has " +
-			"nothing to decide; one there, and you cannot tell who logs in with it: keep the mark (if any) and give the " +
-			"operator no admin. While d keeps the mark, these stay, as residuals for their owner: `lsn-operator-<platform>` of " +
-			"this Keycloak may hold the secret that the former Keycloak also holds (the Secret survived the switch), until c; " +
-			"and the operator retires no admin until step c deletes the Secret of the client.",
+			"at such a copy or restore; keep it where it is, tell the owners and stop there. On a Keycloak that the operator " +
+			"runs: while a platform other than this one, of any cluster and through any address (its Route or Ingress, a " +
+			"gateway in front of them, or a copy of its data), may log in with a tagged `lsn-operator` there, or you cannot " +
+			"tell, give the operator no admin (**A new bootstrap**) and do not do c; keep the mark, and tell the owners. Giving " +
+			"the operator no admin means: no Secret `<name>-keycloak-bootstrap-admin` in the namespace of the platform (delete " +
+			"one that is there: `KUBERC=off command kubectl -n <namespace> delete secret <name>-keycloak-bootstrap-admin " +
+			"--dry-run=server -o name`, then the same without `--dry-run=server`), and the initial admin of " +
+			"`<name>-keycloak-initial-admin` disabled there with an admin of your own on this Keycloak, through the console of " +
+			"an admin that works (**The console**). On a Keycloak that the operator runs, if no admin works, keep the mark, " +
+			"give no admin, tell the owners and stop. Do not switch a platform to that Keycloak. Stopping every node stops " +
+			"Keycloak for every platform that uses it: tell their owners first; on a Keycloak that the operator runs, the " +
+			"operator keeps at least 1 instance, so this guide has no supported step to stop every node there: that route is a " +
+			"residual for v0.12. Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes " +
+			"from its Secret through `secretKeyRef`, never on a command line. The operator later records the disabled initial " +
+			"admin as retired; under this doubt, give no bootstrap-admin Secret (and never write the Secret " +
+			"`<name>-keycloak-initial-admin`), whatever `IdentityReady` asks; if you cannot make sure, do not switch the " +
+			"platform to that Keycloak. With no records, look in the console of this Keycloak (master realm, Clients): no " +
+			"client `lsn-operator` there, and d has nothing to decide; one there, and you cannot tell who logs in with it: keep " +
+			"the mark (if any) and give the operator no admin. While d keeps the mark, these stay, as residuals for their " +
+			"owner: `lsn-operator-<platform>` of this Keycloak may hold the secret that the former Keycloak also holds (the " +
+			"Secret survived the switch), until c; and the operator retires no admin until step c deletes the Secret of the " +
+			"client.",
 		"- **b.** If the admin that this platform's operator uses on this Keycloak may share its password with a former " +
 			"Keycloak (a copy of its data, or the same user and password there), change that password. On an external Keycloak: " +
 			"first put the new one in its `adminSecretRef` Secret (the stdin form of **A refused client**), then in Keycloak, " +
@@ -116,12 +115,12 @@ func TestTheStepOfV05OnAFormerKeycloakIsTheSimpleProcedure(t *testing.T) {
 			"they are rotated here. Offer this to its owner: on this Keycloak only, for the master realm and the " +
 			"realms of this platform only:",
 		"- in master: on a Keycloak that other platforms also use or may use, or when you cannot tell, tell their owners " +
-			"before you rotate master; on an external Keycloak, master is its owner's: offer this to that owner, who decides. " +
-			"Add active `rsa-generated`, `rsa-enc-generated`, `hmac-generated` and `aes-generated` keys, then delete the copied " +
-			"providers, and sign out its sessions. This signs every admin out, every operator of this Keycloak logs in again (a " +
-			"pass may see one 401), the other clients of master log in again, and the offline tokens of master stop working. " +
-			"Change only this platform's own admin (b) and give a new secret only to this platform's own client (c), never to " +
-			"the admin or the client of another platform: tell their owners;",
+			"and wait for their word before you rotate master; on an external Keycloak, master is its owner's: offer this to " +
+			"that owner, who decides. Add active `rsa-generated`, `rsa-enc-generated`, `hmac-generated` and `aes-generated` " +
+			"keys, then delete the copied providers, and sign out its sessions. This signs every admin out, every operator of " +
+			"this Keycloak logs in again (a pass may see one 401), the other clients of master log in again, and the offline " +
+			"tokens of master stop working. Change only this platform's own admin (b) and give a new secret only to this " +
+			"platform's own client (c), never to the admin or the client of another platform: tell their owners;",
 		"- in the realms that the records of this platform's Suites name, checked by their tag as in step 2 of **A refused " +
 			"client**: tell the team, then add the same active keys, then delete the copied providers. This signs every user of " +
 			"that realm out, and its offline tokens stop working. For each client of a Suite whose Secret " +
@@ -189,7 +188,8 @@ func TestTheGateOfD3IsSaidWhereAnAdminIsGiven(t *testing.T) {
 		"A new bootstrap": between(t, text, "- **A new bootstrap.**", "Never with the password in `--from-literal`"),
 		"the switch":      between(t, text, "At a switch of Keycloak", "nothing through a former URL."),
 	} {
-		if !strings.Contains(s, gate) || !strings.Contains(s, "keep the mark, and tell the owners.") {
+		if !strings.Contains(s, gate) || !strings.Contains(s, "keep the mark, and tell the owners.") &&
+			!strings.Contains(s, "keep the mark, tell the owners and stop there.") {
 			t.Errorf("%s: no gate of D3: %.300q", name, s)
 		}
 	}
@@ -214,7 +214,7 @@ func TestNoTextTellsAPersonToActOnAFormerKeycloak(t *testing.T) {
 		"endpointChangedWarning": endpointChangedWarning,
 		"recordReplacedWarning":  recordReplacedWarning,
 		"recordMismatchText":     recordMismatchText,
-		"foreignLegacyNote":      foreignLegacyNote("url:https://old.example.org"),
+		"foreignLegacyNote":      foreignLegacyNote("url:https://old.example.org", tag32Managed()),
 		"legacyClauseOf":         legacyClauseOf(testTarget(), markedCreds("url:https://old.example.org"), true),
 		"goneLegacyClauses":      goneLegacyClauses,
 		"keptElsewhere":          s.Status.Conditions[0].Message,
@@ -267,13 +267,13 @@ func TestTheOperatorTextsOfAFormerKeycloakAreFixed(t *testing.T) {
 		"recordMismatchText": {recordMismatchText, "the realms %s were recorded on another Keycloak than the one of SuitePlatform " +
 			"%s now: the operator touches none of them; their clients there are a residual for the owner of that Keycloak, nothing " +
 			"through a former URL (identity.md, Cleaning up by hand)"},
-		"foreignLegacyNote": {foreignLegacyNote("kc-uid"), "the step of the client lsn-operator of the operator v0.5 was recorded " +
+		"foreignLegacyNote": {foreignLegacyNote("kc-uid", tag32Managed()), "the step of the client lsn-operator of the operator v0.5 was recorded " +
 			"for another Keycloak (a managed one), or for this one under another URL or Keycloak resource; the operator does not act " +
 			"on it here, and retires no admin until the mark goes; whoever may write the Secret may write that mark: never take the " +
 			"former Keycloak from it. What a former Keycloak holds is a residual for its owner: nothing through a former URL. On " +
 			"this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; on a Keycloak that the operator " +
 			"runs, if another platform may log in with a tagged lsn-operator here, or you cannot tell, give the operator no admin, " +
-			"keep the mark, tell the owners and stop there (step d); otherwise, after the strip of step d (remove from that lsn-operator the <realm>-realm roles of the realms that the records of this platform's Suites do not name), give lsn-operator-<platform> a new secret by the " +
+			"keep the mark, tell the owners and stop there (step d); otherwise, after the strip of step d (remove from that lsn-operator the <realm>-realm roles of the realms that the records of this platform's Suites do not name; no other platform logs in with it), give lsn-operator-<platform> a new secret by the " +
 			"delete of the Secret of the client of the operator, which drops the mark, never while it names lsn-operator; then the " +
 			"client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)"},
 	} {
@@ -283,7 +283,7 @@ func TestTheOperatorTextsOfAFormerKeycloakAreFixed(t *testing.T) {
 	}
 	// The order of the foreign note: the residual, step d, step c, the exception of v0.5, step e (N-2 of lsn-main's verdict on
 	// 7fb78708).
-	n := foreignLegacyNote("kc-uid")
+	n := foreignLegacyNote("kc-uid", tag32Managed())
 	idx := []int{strings.Index(n, "a residual for its owner"), strings.Index(n, "if another platform may log in"),
 		strings.Index(n, "a new secret"), strings.Index(n, "never while it names"), strings.Index(n, "then the client lsn-operator of v0.5 here")}
 	for k := 1; k < len(idx); k++ {
@@ -436,11 +436,11 @@ func TestTheTag27DocSentences(t *testing.T) {
 			"cannot see: follow this section all the same.",
 		"On a Keycloak that the operator runs, while another platform may log in with a tagged `lsn-operator` there, or you " +
 			"cannot tell, or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this " +
-			"Secret, and give the operator no admin (step d). Otherwise, after the strip of step d, the way out:",
+			"Secret, and give the operator no admin (step d). Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), the way out:",
 		"To rotate the secret of the client, the operator running on: on a Keycloak that the operator runs, while another " +
 			"platform may log in with a tagged `lsn-operator` there, or you cannot tell, or while step d of **The step of " +
 			"`v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no admin (step d). " +
-			"Then do not rotate; to cut a secret that may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip of step d, regenerate the secret in Keycloak,",
+			"Then do not rotate; to cut a secret that may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), regenerate the secret in Keycloak,",
 		"once its residual is noted for the owner of that other Keycloak, remove the entry `RecordMismatch` (as " +
 			"for `EndpointChanged`), nothing in Keycloak;",
 		"before any command on a Secret, check the current context with `KUBERC=off command kubectl config " +

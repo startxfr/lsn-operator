@@ -148,7 +148,7 @@ func TestRevC25NoClauseOrdersAnActOnAFormerKeycloak(t *testing.T) {
 		"endpointChangedWarning":           endpointChangedWarning,
 		"recordReplacedWarning":            recordReplacedWarning,
 		"recordMismatchText":               recordMismatchText,
-		"foreignLegacyNote":                foreignLegacyNote("url:https://old.example.org"),
+		"foreignLegacyNote":                foreignLegacyNote("url:https://old.example.org", tag32Managed()),
 	}
 	for _, reason := range []string{residualRecordMismatch, residualNotManaged} {
 		for i, w := range revc25Warnings(t, reason) {

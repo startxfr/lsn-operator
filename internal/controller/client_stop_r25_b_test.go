@@ -250,6 +250,6 @@ func TestRevB25SurveyOfTheNewTexts(t *testing.T) {
 	t.Logf("refusedClientOrder at the longest names: %d bytes, + hint %d, of %d", len(order), len(order)+len(lt.hint())+600,
 		maxConditionMessage)
 	t.Logf("foreignLegacyNote: %d; keptForeignNote managed: %d; otherLegacyNoteFor managed: %d; stepRanNote longest: %d of %d",
-		len(foreignLegacyNote("url:x")), len(keptForeignNote(lt, false)), len(otherLegacyNoteFor(lt)),
+		len(foreignLegacyNote("url:x", tag32Managed())), len(keptForeignNote(lt, false)), len(otherLegacyNoteFor(lt)),
 		len(stepRanNote(identity.OperatorClientID(dnsName253()))), eventNoteMax)
 }

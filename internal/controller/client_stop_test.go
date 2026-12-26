@@ -291,16 +291,9 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				t.Fatalf("%s pass %d: %q %v", c.kind, i, why, err)
 			}
 			// The residual of the former Keycloak, step c, the exception of v0.5 and step d (the user's decision of 2026-12-26).
-			if !strings.Contains(note, "the step of the client lsn-operator of the operator v0.5 was recorded for another Keycloak "+
-				c.kind+", or for this one under another URL or Keycloak resource; the operator does not act on it here, and "+
-				"retires no admin until the mark goes; whoever may write the Secret may write that mark: never take the "+
-				"former Keycloak from it. What a former Keycloak holds is a residual for its owner: nothing through a "+
-				"former URL. On this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; on a "+
-				"Keycloak that the operator runs, if another platform may log in with a tagged lsn-operator here, or you "+
-				"cannot tell, give the operator no admin, keep the mark, tell the owners and stop there (step d); otherwise, after the strip of step d (remove from that lsn-operator the <realm>-realm roles of the realms that the records of this platform's Suites do not name), give "+
-				"lsn-operator-<platform> a new secret by the delete of the Secret of the client of the operator, which drops the "+
-				"mark, never while it names lsn-operator; then the client lsn-operator of v0.5 here (identity.md, The client of "+
-				"v0.5 by hand)") {
+			// By the target of the pass (the MUST of lsn-main's verdict on 8b26bd37: the strip is managed only); both texts are
+			// pinned word for word in TestTheForeignNoteNamesItsScope.
+			if !strings.Contains(note, foreignLegacyNote(c.old, tg)) || strings.Contains(note, "after the strip of step d") != (tg.givenSecret != "") {
 				t.Errorf("%s pass %d: no note: %q", c.kind, i, note)
 			}
 			if strings.Contains(note, "old.example.org") || strings.Contains(note, "fake@") {

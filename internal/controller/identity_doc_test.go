@@ -193,7 +193,7 @@ func TestTheNoneParagraphNeverWaitsForABootstrap(t *testing.T) {
 		"change the password of that admin on this Keycloak, the one that the platform still names (or delete that admin), unless " +
 			"another platform or a person logs in with that admin, or you cannot tell: then keep it, and tell its owners",
 		"rule out a platform of the same name",
-		"with one, stop here", "whatever the annotation `lasuite.startx.fr/legacy-client-pending` says",
+		"with one, or if you cannot tell, stop here", "whatever the annotation `lasuite.startx.fr/legacy-client-pending` says",
 		"still names the client `lsn-operator`", "remove from it the `<realm>-realm` roles of the realms of this platform"} {
 		if !strings.Contains(para, want) {
 			t.Errorf("no %q in the None paragraph", want)
@@ -346,7 +346,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	if stop < 0 || !strings.Contains(text, "To rotate the secret of the client, the operator running on: on a Keycloak that the operator runs, while another "+
 		"platform may log in with a tagged `lsn-operator` there, or you cannot tell, or while step d of **The step of "+
 		"`v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no admin (step d). "+
-		"Then do not rotate; to cut a secret that may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip of step d, regenerate the secret in Keycloak,") {
+		"Then do not rotate; to cut a secret that may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), regenerate the secret in Keycloak,") {
 		t.Fatal("no stop order or no rotation")
 	}
 	order := text[stop:]

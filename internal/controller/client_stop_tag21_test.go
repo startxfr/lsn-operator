@@ -358,7 +358,7 @@ func TestTheWaitOfAV05ClientHasItsParagraph(t *testing.T) {
 		"a secret changed: ask who did first (it may be the stop of another cluster that shares this Keycloak). On a " +
 			"Keycloak that the operator runs, while another platform may log in with a tagged `lsn-operator` there, or you " +
 			"cannot tell, or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this " +
-			"Secret, and give the operator no admin (step d). Otherwise, after the strip of step d, the way out",
+			"Secret, and give the operator no admin (step d). Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), the way out",
 		"No verdict (a login or a lookup with no answer, another 401 than `invalid_request`): the next pass asks again by itself",
 	} {
 		if !strings.Contains(para, want) {

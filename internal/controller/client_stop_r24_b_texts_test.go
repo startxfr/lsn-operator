@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer B of lsn-security's round on 7fb78708 (zz_revb24_texts_test.go), as given.
+// Adopted from reviewer B of lsn-security's round on 7fb78708 (zz_revb24_texts_test.go); the foreign note is the one of
+// the target of each case since lsn-main's verdict on 8b26bd37 (foreignLegacyNote(mark, t)).
 
 // Reviewer B of the gate on 7fb78708, Q5: the bounds of the new texts, and the reach of the negative spec. Fake data only.
 
@@ -72,11 +73,11 @@ func TestRevB24TheForeignNoteOfEveryMovePassUnderTheCap(t *testing.T) {
 				if !isLegacy {
 					legacy.ClientID = strings.Repeat("x", 300)
 				}
-				note := joinNotes(foreignLegacyNote(mark), "the admin of the Secret "+strings.Repeat("g", 253)+" is refused by Keycloak: fix or delete it")
+				note := joinNotes(foreignLegacyNote(mark, tc.t), "the admin of the Secret "+strings.Repeat("g", 253)+" is refused by Keycloak: fix or delete it")
 				note = moveNotes(tc.t, legacy, note, moveFacts{keptForeign: true, gone: gone, isLegacy: isLegacy})
 				msg := capCondition(tc.prefix + withNote(note))
-				i := strings.Index(msg, foreignLegacyNote(mark))
-				t.Logf("%s gone %v legacy %v: foreign note ends at %d of %d", tc.name, gone, isLegacy, i+len(foreignLegacyNote(mark)), maxConditionMessage)
+				i := strings.Index(msg, foreignLegacyNote(mark, tc.t))
+				t.Logf("%s gone %v legacy %v: foreign note ends at %d of %d", tc.name, gone, isLegacy, i+len(foreignLegacyNote(mark, tc.t)), maxConditionMessage)
 				if i < 0 {
 					t.Errorf("%s gone %v legacy %v: the foreign note is cut", tc.name, gone, isLegacy)
 				}

@@ -187,7 +187,7 @@ func TestRevA26TheForeignNoteKeepsTheStripOfDInItsOtherwise(t *testing.T) {
 		"`<realm>-realm` roles of the realms that the records of this platform's Suites do not name") {
 		t.Fatalf("setup: d has no strip: %q", d)
 	}
-	note := foreignLegacyNote("url:https://old.example.org")
+	note := foreignLegacyNote("url:https://old.example.org", tag32Managed())
 	i := strings.Index(note, "; otherwise") // adapted: "; otherwise, after the strip of step d (...)"
 	j := strings.Index(note, "by the delete of the Secret")
 	if i < 0 || j < i {
@@ -326,15 +326,19 @@ func TestRevA26ANoAnswerIsNotSentToTheWayOut(t *testing.T) {
 // when no admin works, with every node of Keycloak stopped); getting-started.md still says "make a permanent admin for the console with
 // the Keycloak command bootstrap-admin before you rely on it" (and bootstrap-admin makes a temporary one). Expected: FAILS on 2d669478.
 func TestRevA26GettingStartedAgreesWithTheConsole(t *testing.T) {
-	if !strings.Contains(tag23Doc(t), "the Keycloak command `bootstrap-admin` only when no admin works") {
-		t.Fatal("setup: The console no longer limits bootstrap-admin")
+	// Adapted to the SHOULD-high of lsn-main's verdict on 8b26bd37: The console keeps the released route and names the residual of
+	// the stopped nodes; getting-started.md restores its released sentence and points to that residual.
+	// Adapted again (lsn-main's addendum 1 on 447957c4): the residual is its binding sentence, in The console and getting-started.md.
+	const residual = "this guide has no supported step to stop every node there: that route is a residual for v0.12."
+	if !strings.Contains(tag23Doc(t), residual) {
+		t.Fatal("setup: The console no longer names the residual of the stopped nodes")
 	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "user-guide", "getting-started.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	gs := strings.Join(strings.Fields(string(raw)), " ")
-	if strings.Contains(gs, "with the Keycloak command `bootstrap-admin` before you rely on it") {
+	if !strings.Contains(gs, residual) || strings.Contains(gs, "only when no admin works") {
 		t.Errorf("getting-started.md sends every reader to bootstrap-admin, which identity.md now limits to no admin working and " +
 			"every node of Keycloak stopped")
 	}
@@ -358,8 +362,12 @@ func TestRevA26TheOperatorKeepsOneNodeOfItsKeycloak(t *testing.T) {
 // "accept the note" keeps, as an accepted state, an initial admin enabled with a password changed in Keycloak only (the rule of RH2 is
 // disable, never change), when a disable in Keycloak would be recorded at the next pass. Expected: FAILS on 2d669478.
 func TestRevA26AnInitialAdminChangedInKeycloakOnlyIsDisabledNotAccepted(t *testing.T) {
-	s := between(t, tag23Doc(t), "Put its new password in the Secret `<name>-keycloak-initial-admin`", "The record is on the Secret")
-	head := between(t, s, "Put its new password", "; never while")
+	// Adapted (N1 of lsn-main's addendum 1 on 447957c4): the answer is the disable, and the Secret is never written by hand.
+	s := between(t, tag23Doc(t), "`IdentityReady` is `False` with a reason. Disable it in Keycloak", "The record is on the Secret")
+	head := s
+	if strings.Contains(tag23Doc(t), "Put its new password in the Secret `<name>-keycloak-initial-admin`") {
+		t.Errorf("the guide writes the Secret of the initial admin by hand again: %q", s)
+	}
 	if strings.Contains(head, "or accept the note") && !strings.Contains(head, "disable") {
 		t.Errorf("outside the doubt of d, the guide accepts an initial admin changed in Keycloak only, enabled: %q", s)
 	}

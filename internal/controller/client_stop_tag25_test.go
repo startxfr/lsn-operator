@@ -259,7 +259,7 @@ func TestTheForeignNoteComesFirst(t *testing.T) {
 	markedOperatorSecret(t, d, "lsn-operator-dev", "fake-own", "url:https://old.example.org")
 	note, _, err := d.r.finishBootstrapStep(context.Background(), d.sp, tg, mustCreds(t, d), keycloak.ClientCredentials{
 		ClientID: "lsn-operator-dev", Secret: "fake-own"}, "fake-skipped-text")
-	if err != nil || !strings.HasPrefix(note, foreignLegacyNote("url:https://old.example.org")) ||
+	if err != nil || !strings.HasPrefix(note, foreignLegacyNote("url:https://old.example.org", tg)) ||
 		!strings.Contains(note, "fake-skipped-text") {
 		t.Errorf("the foreign note: err %v, note %.300q", err, note)
 	}

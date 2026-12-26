@@ -506,16 +506,16 @@ func TestRevB23TheForeignNoteOfAMovePassUnderTheCap(t *testing.T) {
 	url := "https://kc.example.org/" + strings.Repeat("a", 2048-len("https://kc.example.org/"))
 	tg := externalTarget(keycloak.Config{URL: url}, identity.InitialAdminSecretName("dev"))
 	legacy := keycloak.ClientCredentials{ClientID: identity.LegacyOperatorClientID, Secret: "fake"}
-	note := moveNotes(tg, legacy, joinNotes(foreignLegacyNote(mark)), moveFacts{keptForeign: true, gone: true, isLegacy: true})
+	note := moveNotes(tg, legacy, joinNotes(foreignLegacyNote(mark, tag32Managed())), moveFacts{keptForeign: true, gone: true, isLegacy: true})
 	msg := fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", url, withNote(note))
 	capped := capCondition(msg)
 	t.Logf("message %d bytes (cap %d); keptForeignNote %d, goneLegacyNote %d, foreignLegacyNote %d", len(msg), maxConditionMessage,
-		len(keptForeignNote(tg, true)), len(goneLegacyNote(legacy)), len(foreignLegacyNote(mark)))
-	next := capCondition(fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", url, withNote(foreignLegacyNote(mark))))
-	if !strings.Contains(next, foreignLegacyNote(mark)) {
+		len(keptForeignNote(tg, true)), len(goneLegacyNote(legacy)), len(foreignLegacyNote(mark, tag32Managed())))
+	next := capCondition(fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", url, withNote(foreignLegacyNote(mark, tag32Managed()))))
+	if !strings.Contains(next, foreignLegacyNote(mark, tag32Managed())) {
 		t.Errorf("the next pass cuts the foreign note too")
 	}
-	if !strings.Contains(capped, foreignLegacyNote(mark)) {
+	if !strings.Contains(capped, foreignLegacyNote(mark, tag32Managed())) {
 		t.Errorf("the pass of the move cuts the foreign note: it ends with %q", capped[max(0, len(capped)-200):])
 	}
 }

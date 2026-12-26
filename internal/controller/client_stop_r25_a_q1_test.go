@@ -100,11 +100,11 @@ func TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale(t *testing.T) {
 			}
 			// The guide answers that note with the restore that step d forbids under its doubt.
 			// Adapted (RH2 of lsn-main's verdict on 5442041a): the answer now names the gate of step d.
-			if !strings.Contains(tag23Doc(t), "Put its new password in the Secret `<name>-keycloak-initial-admin` (its password from stdin, "+
-				"as in **A new bootstrap**), or disable it in Keycloak; never while step d of "+
-				"**The step of `v0.5` on a former Keycloak** gives the operator no admin: there, disable that admin in Keycloak "+
-				"instead (step d).") {
-				t.Error("setup: the guide no longer asks to put the new password in the Secret of the initial admin")
+			// Adapted again (N1 of lsn-main's addendum 1 on 447957c4): the answer is the disable in Keycloak; the Secret of the
+			// initial admin is never written by hand.
+			if !strings.Contains(tag23Doc(t), "Disable it in Keycloak (with an admin that you made: **The console**); the operator "+
+				"then records it as retired; never delete the Secret `<name>-keycloak-initial-admin`, and never write it by hand") {
+				t.Error("setup: the guide no longer answers that note with the disable of the initial admin")
 			}
 			if tries < 6 {
 				t.Errorf("stale logins of the initial admin over 3 passes: %d, want 2 per pass", tries)
@@ -119,7 +119,7 @@ func TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale(t *testing.T) {
 // of the Secret ..., which drops the mark": the "then" follows the doubt branch too, so the note orders c in doubt and drops the mark
 // that d keeps (step d: "stop here: no b on a Secret, no c and no e"). Expected: FAILS on 5442041a.
 func TestRevA25TheForeignNoteStopsInDoubt(t *testing.T) {
-	note := foreignLegacyNote("url:https://old.example.org")
+	note := foreignLegacyNote("url:https://old.example.org", tag32Managed())
 	i := strings.Index(note, "keep the mark")
 	j := strings.Index(note, "which drops the mark")
 	if i < 0 || j < 0 || j < i {
@@ -249,7 +249,7 @@ func TestRevA25FollowingTheUnauthorizedWayOutRunsD3(t *testing.T) {
 // (TestRevA24AWorkingInitialAdminOnACopyRunsTheCheckWithNoAdminGiven), and the switch paragraph, read before the switch, asks for
 // no strip and no withheld admin when no other platform logs in. Expected: FAILS on 5442041a.
 func TestRevA25TheSwitchParagraphStripsBeforeAnAdminWorks(t *testing.T) {
-	sw := between(t, tag23Doc(t), "At a switch of Keycloak", "Otherwise, when none of these doubts holds, switch the platform")
+	sw := between(t, tag23Doc(t), "At a switch of Keycloak", "Otherwise, when none of the doubts above holds (another platform on a tagged `lsn-operator`, a copy or a restore, a platform still on `v0.5`), switch the platform")
 	if !strings.Contains(sw, "do not name") {
 		t.Errorf("the switch paragraph does not ask to strip the roles of the realms that the records of this platform's Suites do "+
 			"not name before an admin works: %q", sw)

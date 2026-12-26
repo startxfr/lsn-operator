@@ -51,7 +51,7 @@ func TestRevA23TheEndpointWarningNamesStepCAndTheResidual(t *testing.T) {
 // "then remove the annotation": a person who follows the note removes the annotation, keeps the Secret, and the live client keeps the
 // secret of the former Keycloak.
 func TestRevA23TheForeignNoteGivesTheLiveClientANewSecret(t *testing.T) {
-	n := foreignLegacyNote("url:https://old.example.org")
+	n := foreignLegacyNote("url:https://old.example.org", tag32Managed())
 	if !strings.Contains(n, "new secret") {
 		t.Errorf("the foreign note never gives the live client a new secret: %q", n)
 	}

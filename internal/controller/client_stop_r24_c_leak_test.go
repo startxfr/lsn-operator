@@ -146,10 +146,10 @@ func TestRevC24The404NoteAndLogHoldNoSecret(t *testing.T) {
 func TestRevC24TheForeignTextsNeverEchoTheMark(t *testing.T) {
 	hostile := revc20ForeignMark + "\n\x1b]52;c;ZmFrZQ==\x07"
 	for name, s := range map[string]string{
-		"foreignLegacyNote":     foreignLegacyNote(hostile),
+		"foreignLegacyNote":     foreignLegacyNote(hostile, tag32Managed()),
 		"legacyClauseOf named":  legacyClauseOf(testTarget(), markedCreds(hostile), true),
 		"legacyClauseOf":        legacyClauseOf(testTarget(), markedCreds(hostile), false),
-		"foreignLegacyNote uid": foreignLegacyNote("fake-uid\x1b[2J"),
+		"foreignLegacyNote uid": foreignLegacyNote("fake-uid\x1b[2J", tag32Managed()),
 	} {
 		for _, part := range append(append([]string{}, revc20MarkParts...), "ZmFrZQ", "\x1b", "\x07", "fake-uid") {
 			if strings.Contains(s, part) {

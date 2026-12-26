@@ -131,7 +131,7 @@ func TestRevB21TheCheckSetsTheMarkUnderTheLockAtItsCallSite(t *testing.T) {
 	why, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, tg)
 	there = d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil
 	if err != nil || why != "" || !there || d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") ||
-		!strings.Contains(note, foreignLegacyNote(foreign)) {
+		!strings.Contains(note, foreignLegacyNote(foreign, tag32Managed())) {
 		t.Errorf("the next pass: why %q err %v, lsn-operator there %v, initial admin disabled %v, note %.200q", why, err, there,
 			d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin"), note)
 	}
@@ -422,7 +422,7 @@ func TestRevB21TheGoneNoteCarriesTheGuardToo(t *testing.T) {
 	// Adapted to the user's decision of 2026-12-26: no clean-up of a former Keycloak is left, and the guard of every such text is now
 	// "nothing through a former URL"; the condition on the gone note is unchanged in kind (a pointer to the former Keycloak carries it).
 	const guard = "nothing through a former URL"
-	foreign := foreignLegacyNote("url:https://old.example.org")
+	foreign := foreignLegacyNote("url:https://old.example.org", tag32Managed())
 	clause := legacyClauseOf(testTarget(), markedCreds("url:https://old.example.org"), false)
 	gone := goneLegacyNote(keycloak.ClientCredentials{ClientID: identity.LegacyOperatorClientID})
 	if !strings.Contains(clause, guard) || !strings.Contains(foreign, guard) {

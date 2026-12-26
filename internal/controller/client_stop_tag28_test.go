@@ -171,7 +171,7 @@ func TestNoTextOfAnyKindSendsAPersonToAFormerKeycloak(t *testing.T) {
 		"recordReplacedWarning":            recordReplacedWarning,
 		"recordMismatchText":               recordMismatchText,
 		"goneLegacyClauses":                goneLegacyClauses,
-		"foreignLegacyNote":                foreignLegacyNote("url:https://old.example.org"),
+		"foreignLegacyNote":                foreignLegacyNote("url:https://old.example.org", tag32Managed()),
 	}
 	for i, w := range tag28RecordMismatchWarnings(t) {
 		texts["the Warning "+string(rune('1'+i))] = w
@@ -288,18 +288,16 @@ func TestTheTag28DocSentences(t *testing.T) {
 		"Giving the operator no admin means: no Secret `<name>-keycloak-bootstrap-admin` in the namespace of the platform " +
 			"(delete one that is there: `KUBERC=off command kubectl -n <namespace> delete secret " +
 			"<name>-keycloak-bootstrap-admin --dry-run=server -o name`, then the same without `--dry-run=server`), and the " +
-			"initial admin of `<name>-keycloak-initial-admin` disabled there with an admin of your own on this Keycloak: " +
-			"through the console of an admin that works; the `bootstrap-admin` command of Keycloak only when no admin works, " +
-			"and then with every node of Keycloak stopped, as its guide says (**The console**); if you have none, keep the " +
-			"mark, give no bootstrap-admin Secret, tell the owners and stop: do not switch a platform to that Keycloak. On a " +
-			"Keycloak that the operator runs, stopping every node stops Keycloak for every platform that uses it, and the " +
-			"operator starts a node again: never stop it for this while another platform may use it, or you cannot tell; then " +
-			"keep the mark, give no bootstrap-admin Secret, tell the owners and stop. On a Keycloak that the operator runs, if " +
-			"no admin works, keep the mark, give no admin, tell the owners and stop. Where a pod of the Keycloak image runs " +
-			"`bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, never on a command " +
-			"line. The operator later records the disabled initial admin as retired; under this doubt, do not restore the " +
-			"initial admin in its Secret and give no bootstrap-admin Secret, whatever `IdentityReady` asks; if you cannot make " +
-			"sure, do not switch the platform to that Keycloak.",
+			"initial admin of `<name>-keycloak-initial-admin` disabled there with an admin of your own on this Keycloak, " +
+			"through the console of an admin that works (**The console**). On a Keycloak that the operator runs, if no admin " +
+			"works, keep the mark, give no admin, tell the owners and stop. Do not switch a platform to that Keycloak. Stopping " +
+			"every node stops Keycloak for every platform that uses it: tell their owners first; on a Keycloak that the " +
+			"operator runs, the operator keeps at least 1 instance, so this guide has no supported step to stop every node " +
+			"there: that route is a residual for v0.12. Where a pod of the Keycloak image runs `bootstrap-admin`, the password " +
+			"of the database comes from its Secret through `secretKeyRef`, never on a command line. The operator later records " +
+			"the disabled initial admin as retired; under this doubt, give no bootstrap-admin Secret (and never write the " +
+			"Secret `<name>-keycloak-initial-admin`), whatever `IdentityReady` asks; if you cannot make sure, do not switch the " +
+			"platform to that Keycloak.",
 		// b: the managed part, and the login check.
 		"then check a login with it (`kcadm.sh config credentials --server <url> --realm master --user <user> --config <path>`, " +
 			"which prompts: the rules of **A refused client**).",
@@ -314,7 +312,7 @@ func TestTheTag28DocSentences(t *testing.T) {
 			"admin alone; on an external one, the switch paragraph keeps a platform still on `v0.5` off a copy).",
 		"or you cannot tell, " + gate + " and do not delete the Secret `<name>-keycloak-operator-client` (its step c); keep the " +
 			"mark, and tell the owners.",
-		"or you cannot tell, " + gate + " and do not do its step c; keep the mark, and tell the owners.",
+		"or you cannot tell, " + gate + " and do not do its step c; keep the mark, tell the owners and stop there.",
 		// c: the read of the client id.
 		"read the client id that it names first, with the jsonpath read of `.data.clientId` and `cat -vet` of **To stop the " +
 			"operator**, never with `-o yaml`, which prints its secret).",
@@ -364,7 +362,8 @@ func TestTheNotesOfTheStepAfterADeleteAreFixed(t *testing.T) {
 		strings.Contains(got, "otherwise, then") {
 		t.Errorf("the order after the gate: %q", got)
 	}
-	if got := refusedClientOrder(sp, testTarget(), markedCreds(""), keycloak.ClientCredentials{ClientID: "lsn-operator-dev"}); !strings.Contains(got, "ask who did; then delete the Secret lasuite-dev/dev-keycloak-operator-client first,") {
+	if got := refusedClientOrder(sp, testTarget(), markedCreds(""), keycloak.ClientCredentials{ClientID: "lsn-operator-dev"}); !strings.Contains(got, "ask who did; if it may be a revocation, or you cannot tell, keep it as it is and tell the owner; then delete the Secret "+
+		"lasuite-dev/dev-keycloak-operator-client first,") {
 		t.Errorf("the order of an external Keycloak: %q", got)
 	}
 }

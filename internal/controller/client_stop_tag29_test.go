@@ -109,10 +109,10 @@ func TestTheNotesOfADeleteThatTheCheckCannotConfirmAreFixed(t *testing.T) {
 			"another id" + newcomerTail, 1},
 		{"the same id", tag29SameID, "the delete answered, but lsn-operator is still listed with the same id: the operator cannot tell " +
 			"whether it is deleted; the roles it may take over were copied; the mark stays, so the operator keeps the admins of the " +
-			"master realm that it holds, and the next pass looks again", 0},
+			"master realm that it holds, and the next pass looks again" + legacyNextPass, 0},
 		{"a 504", tag29Gateway, "the delete of the client lsn-operator of the operator v0.5 got no verdict: it may have taken effect; " +
 			"the roles it may take over were copied; the mark stays, so the operator keeps the admins of the master realm that it holds, and the next pass looks again: " +
-			"Keycloak did not answer (the operator log has the error)", 0},
+			"Keycloak did not answer (the operator log has the error)" + legacyNextPass, 0},
 		{"a 404, no count", revb23NotFoundAdmin, "the operator copied the roles of the client lsn-operator of the operator v0.5 " +
 			"that it may take over to lsn-operator-dev; another writer deleted that client first", 0},
 	} {
@@ -170,28 +170,30 @@ func TestTheTag29DocSentences(t *testing.T) {
 		"it: under the doubt of d, never point the platform, its URL or its Keycloak resource at such a copy or restore; keep it " +
 		"where it is, and tell the owners."
 	// The rotation gives the gate in lower case after its colon, and the switch stops there (lsn-main's verdict on 2d669478).
-	for want, n := range map[string]int{gate: 2, "o" + gate[1:]: 1, s2: 1, strings.TrimSuffix(s2, "keep it where it is, and tell the owners.") +
-		"keep it where it is, tell the owners and stop there.": 1} {
+	for want, n := range map[string]int{gate: 2, "o" + gate[1:]: 1, s2: 0, strings.TrimSuffix(s2, "keep it where it is, and tell the owners.") +
+		"keep it where it is, tell the owners and stop there.": 2} {
 		if got := strings.Count(text, want); got != n {
 			t.Errorf("%d times, want %d: %q", got, n, want)
 		}
 	}
 	for _, want := range []string{
 		// RH1.
-		"(it may be the stop of another cluster that shares this Keycloak). " + gate + " Otherwise, after the strip of step d, the way out of **A refused " +
+		"(it may be the stop of another cluster that shares this Keycloak). " + gate + " Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), the way out of **A refused " +
 			"client**",
-		"it may be a stop (To stop the operator, below), which the way out undoes. " + gate + " Otherwise, after the strip of step d, the way out:",
+		"it may be a stop (To stop the operator, below), which the way out undoes; if it may be a revocation, or you cannot tell, keep " +
+			"it as it is and tell the owner. " + gate + " Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), the way out:",
 		"To rotate the secret of the client, the operator running on: o" + gate[1:] + " Then do not rotate; to cut a secret that " +
-			"may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip " +
-			"of step d, regenerate the secret in Keycloak,",
+			"may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, " +
+			"after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), regenerate the secret in Keycloak,",
 		// RH2.
 		"disable its former initial admin here (on a Keycloak that the operator runs, the user of " +
 			"`<name>-keycloak-initial-admin`; never a password changed in Keycloak only), unless another platform or a person " +
 			"uses it, or you cannot tell: tell its owner (on an external Keycloak, offer it to its owner); change or disable " +
 			"the admins that your team gave it, unless another platform or a person uses them, or you cannot tell: tell its " +
 			"owner.",
-		"or disable it in Keycloak; never while step d of **The step of `v0.5` on a former Keycloak** gives the operator no admin: there, " +
-			"disable that admin in Keycloak instead (step d).",
+		"Disable it in Keycloak (with an admin that you made: **The console**); the operator then records it as retired; " +
+			"never delete the Secret `<name>-keycloak-initial-admin`, and never write it by hand: it is the Keycloak " +
+			"operator's.",
 		// S3.
 		"Then delete the client `lsn-operator` only once no other platform of this Keycloak, of any cluster, may still log in with " +
 			"it; if one may, or you cannot tell, keep it, and tell the owners",
@@ -206,17 +208,16 @@ func TestTheTag29DocSentences(t *testing.T) {
 		"on that same Keycloak, unless another platform of this cluster names the same Admin URL; then check it by hand (**The " +
 			"client of `v0.5` by hand**).",
 		// S7.
-		"disabled there with an admin of your own on this Keycloak: through the console of an admin that works; the " +
-			"`bootstrap-admin` command of Keycloak only when no admin works, and then with every node of Keycloak stopped, as its " +
-			"guide says (**The console**); if you have none, keep the mark, give no bootstrap-admin Secret, tell the owners and stop: " +
-			"do not switch a platform to that Keycloak.",
-		"Make an admin of your own before you rely on the console: through the console of an admin that works; the Keycloak " +
-			"command `bootstrap-admin` only when no admin works, and then with every node of Keycloak stopped, as its guide says,",
+		"disabled there with an admin of your own on this Keycloak, through the console of an admin that works (**The " +
+			"console**). On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners " +
+			"and stop. Do not switch a platform to that Keycloak.",
+		"Make an admin of your own before you rely on the console, with the Keycloak command `bootstrap-admin` in a pod of " +
+			"Keycloak",
 		// S8.
 		"do not do c: keep the mark (if any; the operator then retires no admin by itself), give the operator no admin (below), " +
 			"tell the owners, and keep this as a residual; stop here:",
 		// S9.
-		"Otherwise, remove from that `lsn-operator`, on that Keycloak only, at its own address (never through an address " +
+		"Otherwise, on a Keycloak that the operator runs, remove from that `lsn-operator`, on that Keycloak only, at its own address (never through an address " +
 			"that still reaches the Keycloak that the platform leaves), the `<realm>-realm` roles of the realms that the " +
 			"records of this platform's Suites do not name, as in step d: strip them before the switch, or give no admin until " +
 			"you have.",
@@ -231,7 +232,7 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"check by hand then, **The client of `v0.5` by hand**);",
 		"on an external one, the switch paragraph keeps a platform still on `v0.5` off a copy).",
 		"or you cannot tell, leave it in place, and, after you tell its owners, remove from it the `<realm>-realm` roles",
-		"on a Keycloak that other platforms also use or may use, or when you cannot tell, tell their owners before you rotate master;",
+		"on a Keycloak that other platforms also use or may use, or when you cannot tell, tell their owners and wait for their word before you rotate master;",
 		"A delete that answers `404` (another writer deleted it first) sends no event: the note says that the roles were copied, " +
 			"and how many were not taken over; if another `lsn-operator` is listed then,",
 		"A delete that answered and whose check failed sends the event: the note says that the check did not confirm it, and the " +
@@ -241,9 +242,9 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"deleted it; listed under another id, another `lsn-operator` appeared since: the event comes, and the mark stays, " +
 			"and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a " +
 			"Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator " +
-			"no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, tell its owner " +
-			"(Shared Keycloaks, above: move one cluster at a time, and tell the owner).",
-		"A delete with no verdict (a `5xx`, such as a `504` of a gateway, or no answer) may have taken effect: the note " +
+			"no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, tell its owner (Shared " +
+			"Keycloaks, above: move one cluster at a time, and tell the owner).",
+		"A delete with no verdict (a `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note " +
 			"says so, and that the roles were copied; the mark and the admins stay, and no event ever says it (a residual); " +
 			"with no event and `lsn-operator` gone, read the role mapping of `lsn-operator-<platform>` (master realm, Clients, " +
 			"`lsn-operator-<platform>`, Service accounts roles) to see what was copied.",

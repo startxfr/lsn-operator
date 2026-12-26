@@ -228,7 +228,7 @@ func TestTheSwitchSentenceKeepsTheStepOfV05(t *testing.T) {
 		"`lsn-operator` there, or you cannot tell, give the operator no admin (no bootstrap-admin Secret, and the initial admin of "+
 		"`<name>-keycloak-initial-admin` disabled: step d of **The step of `v0.5` on a former Keycloak**) and do not do its step c")
 	// S1 of lsn-main's verdict on 2d669478: the switch keeps and stops, then "Otherwise, when none of these doubts holds".
-	del := strings.Index(sentence, "Otherwise, when none of these doubts holds, switch the platform, then follow **The step of `v0.5` on a former Keycloak** on the new "+
+	del := strings.Index(sentence, "Otherwise, when none of the doubts above holds (another platform on a tagged `lsn-operator`, a copy or a restore, a platform still on `v0.5`), switch the platform, then follow **The step of `v0.5` on a former Keycloak** on the new "+
 		"Keycloak: its step c deletes the Secret `<name>-keycloak-operator-client`")
 	after := strings.Index(sentence, "What the former Keycloak holds stays there, as the residuals of that section, for its owner:")
 	if first < 0 || switched < first || del < switched || after < del {
