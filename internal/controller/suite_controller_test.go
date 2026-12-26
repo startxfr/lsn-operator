@@ -321,8 +321,10 @@ var _ = Describe("Suite controller", func() {
 		noApps.Spec.Apps = lasuitev1alpha1.SuiteApps{}
 		Expect(k8sClient.Update(ctx, noApps)).To(Succeed())
 		s := reconcileSuite("ctl-wait")
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotReady)
+		// Before the first pass of the platform its namespace has no label of it yet: the Suite stops there, Degraded, and says so
+		// (P1b: an empty label stops a Suite; it was Progressing with PlatformNotReady before).
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceRefused)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceRefused)
 
 		reconcilePlatform("ctl-later")
 		s = reconcileSuite("ctl-wait")
@@ -412,14 +414,27 @@ var _ = Describe("Suite controller", func() {
 
 	It("is Degraded when its SuitePlatform is Degraded", func() {
 		createPlatform("ctl-bad")
+		// Adapted (P1b): the namespace carries the label of the platform, as its pass leaves it, and the platform is Degraded for a
+		// reason other than a NamespaceConflict, which now stops the Suite with its own reason (below).
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: newSuitePlatform("ctl-bad").Spec.Namespace}, ns)).To(Succeed())
+		ns.Labels = map[string]string{lasuitev1alpha1.LabelPlatform: "ctl-bad"}
+		Expect(k8sClient.Update(ctx, ns)).To(Succeed())
 		sp := &lasuitev1alpha1.SuitePlatform{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-bad"}, sp)).To(Succeed())
-		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict, "taken")
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonComponentNotReady, "fake: not ready")
 		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
 
 		createSuite("ctl-follow", "ctl-bad")
 		s := reconcileSuite("ctl-follow")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
+
+		// A platform that reports a NamespaceConflict stops its Suites with that reason, whatever the label says (P1b).
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-bad"}, sp)).To(Succeed())
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict, "taken")
+		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+		s = reconcileSuite("ctl-follow")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceConflict)
 	})
 
 	It("reports the providers of its managed components", func() {
