@@ -141,7 +141,7 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 			why = "the client " + capText(own.ClientID) + " is refused as gone or disabled, or half made: " + adminAsk(t, creds,
 				"read identity.md, A new bootstrap, before you give an admin",
 				"read identity.md, A refused client, before you restore the admin of adminSecretRef") +
-				legacyClauseOf(t, creds, true) + "; " + why
+				legacyClauseOf(t, creds, true) + legacyJoin(legacyClauseOf(t, creds, true)) + why
 		}
 		return why, "", err
 	}
@@ -178,7 +178,7 @@ func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, cr
 	} else {
 		order += " (identity.md, A new bootstrap)"
 	}
-	return order + legacyClause(t, creds) + "; "
+	return order + legacyClause(t, creds) + legacyJoin(legacyClause(t, creds))
 }
 
 // revocationStop is the doubt of a revocation before every way out that undoes a change in Keycloak: it stops there (S6 of
@@ -288,7 +288,23 @@ func legacyClauseOf(t bootstrapTarget, creds *corev1.Secret, named bool) string 
 	}
 	return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do, and " + del +
 		" drops its mark: check by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, " +
-		"The client of v0.5 by hand (never impersonation, never a role of master-realm); " + legacyDeleteOnce
+		"The client of v0.5 by hand (never impersonation, never a role of master-realm); " + legacyDeleteOnceStop
+}
+
+// legacyDeleteOnceStop is legacyDeleteOnce where an ask for an admin may follow it, on an external Keycloak with the mark of this
+// target: the keep stops there, and no admin comes back while it holds, since the next pass would run the step on that lsn-operator
+// (class 1 of the user's rule, lsn-main's ruling on 55ee97a5). legacyJoin puts "otherwise" before what follows it.
+const legacyDeleteOnceStop = "then delete the client " + identity.LegacyOperatorClientID + " only once no other platform of this " +
+	"Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, tell the owners and stop there: " +
+	"give the operator no admin back while that holds (the next pass would run the step on that " + identity.LegacyOperatorClientID + ")"
+
+// legacyJoin is what joins the clause of the mark to the text that follows it: "; otherwise, " after the stop of
+// legacyDeleteOnceStop, else "; ".
+func legacyJoin(clause string) string {
+	if strings.HasSuffix(clause, legacyDeleteOnceStop) {
+		return "; otherwise, "
+	}
+	return "; "
 }
 
 // joinNotes joins the notes that are not empty.
@@ -936,7 +952,9 @@ func rolesWhy(ctx context.Context, own string, err error) string {
 		return "it holds " + held + ": an admin of Keycloak gives " + own + " the roles of the client of v0.5 for its realms " +
 			"(identity.md, The client of v0.5 by hand); " + legacyDeleteOnce
 	}
-	return capCondition(keycloakText(ctx, err)) // the reason within, whole: a control lookup names the answer of its own
+	// The answer of Keycloak, bounded to 512 bytes: a failure note keeps its last clause, the next pass, at the longest names; the log
+	// keeps the rest (lsn-main's ruling on 55ee97a5).
+	return capBytes(keycloakText(ctx, err), 512)
 }
 
 // givenState is what the check of the client of v0.5 said in this pass about the given Secret that the pass read first.
@@ -2186,4 +2204,16 @@ func maskedText(err error) (text string, kube, ok bool) {
 		return "the Kubernetes API refused or failed a request of the operator (the operator log has the error)", true, true
 	}
 	return "", false, false
+}
+
+// capBytes cuts v to at most n bytes, on a rune boundary, with an ellipsis.
+func capBytes(v string, n int) string {
+	if len(v) <= n {
+		return v
+	}
+	cut := n - len("…")
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut] + "…"
 }

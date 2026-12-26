@@ -1090,7 +1090,9 @@ func TestTheExternalV05ClauseKeepsItsGrantBounds(t *testing.T) {
 	const clause = "; the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check " +
 		"by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by " +
 		"hand (never impersonation, never a role of master-realm); then delete the client lsn-operator only once no other platform " +
-		"of this Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, and tell the owners"
+		"of this Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, tell the owners and " +
+		// The stop of lsn-main's ruling on 55ee97a5: no admin back while it holds.
+		"stop there: give the operator no admin back while that holds (the next pass would run the step on that lsn-operator)"
 	for name, c := range map[string]passCase{
 		"order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: "url:https://kc.example.org"},
 		"C6":    {clientErr: unauthorizedClient(), adminThere: true},

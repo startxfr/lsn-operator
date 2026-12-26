@@ -19,6 +19,11 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 )
 
@@ -121,9 +126,8 @@ func TestKeycloakRefusalIsATable(t *testing.T) {
 // matrix, on both kinds of Keycloak and in each mark state, a "tell the owner" (or "tell its owner") clause, singular, ends its branch: no ask
 // comes after it before the next branch ("stop there; if not:", "; otherwise", "; if not", or the end of the sentence).
 func TestNoAskFollowsTellTheOwnerInTheSameBranch(t *testing.T) {
-	// The singular clause of a doubt ("tell the owner", "tell its owner"); "tell the owners" ends the clauses of shared clients and of a
-	// platform of the same name, whose next item may be another sentence of the reason.
-	tell := regexp.MustCompile(`tell (the|its) owner\b`)
+	// Widened (lsn-main's ruling on 55ee97a5): "tell the owners" too; a shared-client clause ends its branch with "stop there" or a period.
+	tell := regexp.MustCompile(`tell (the|its) owners?\b`)
 	branch := regexp.MustCompile(`stop there; if not: |; otherwise|; if not|otherwise, |\. `)
 	checked := 0
 	for _, external := range []bool{false, true} {
@@ -222,6 +226,49 @@ func TestEveryOperatorTextOfTheMatrixIsWhole(t *testing.T) {
 	for key := range tag44TextDigests {
 		if _, ok := got[key]; !ok {
 			t.Errorf("the text %q is gone (update tag44TextDigests)", key)
+		}
+	}
+}
+
+// TestTheFailureNotesKeepAMarginAsWritten (lsn-main's ruling on 55ee97a5): each failure note that keeps the mark, at the longest names (platform 253,
+// namespace 63, the longest answers of Keycloak), as the reconciler writes it (after "Keycloak <name>-keycloak is ready ...", with the
+// skipped admin and the clauses of a move; on an external Keycloak after a URL of 2048 bytes), ends with the next pass, whole, at least
+// tag30Margin bytes under the cap.
+func TestTheFailureNotesKeepAMarginAsWritten(t *testing.T) {
+	ctx := context.Background()
+	name, ns := dnsName253(), strings.Repeat("n", 63)
+	own := identity.OperatorClientID(name)
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "u"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: ns}}
+	kc := &unstructured.Unstructured{}
+	kc.SetUID("kc-uid")
+	mt := managedTarget(sp, kc)
+	url := "https://kc.example.org/" + strings.Repeat("a", 2048-len("https://kc.example.org/"))
+	skipped := "the admin of the Secret " + capText(mt.givenSecret) + " is refused by Keycloak: " + adminFix(mt)
+	for ename, e := range map[string]struct {
+		ran bool
+		err error
+	}{
+		"a 404 then a failed check":             {false, &legacyGoneUnchecked{err: revb29Long()}},
+		"a failed check":                        {true, fmt.Errorf("fake: listed after its delete: %w", revb29Long())},
+		"the same id":                           {false, &legacyStillListed{}},
+		"no verdict":                            {false, &legacyNoVerdict{err: fmt.Errorf("fake: delete: %w", revb29Long())}},
+		"legacyNote, too many roles of its own": {false, &ownTooManyRoles{own: own, count: 1 << 30}},
+		"legacyNote, too many roles to copy":    {false, fmt.Errorf("give %s the roles of lsn-operator: %w", own, keycloak.ErrTooManyRoles)},
+		"legacyNote, an answer":                 {false, fmt.Errorf("give %s the roles of lsn-operator: %w", own, revb29Long())},
+	} {
+		note := legacyStepErrNote(ctx, own, e.ran, e.err)
+		for where, msg := range map[string]string{
+			"managed": "Keycloak " + identity.KeycloakName(name) + " is ready; the lsn-operator client works" +
+				withNote(joinNotes(skipped, note)),
+			"managed, a move": "Keycloak " + identity.KeycloakName(name) + " is ready; the lsn-operator client works" +
+				withNote(joinNotes(goneLegacyClauses, joinNotes(skipped, note))),
+			"external": "external Keycloak " + url + ": the lsn-operator client works" + withNote(note),
+		} {
+			if !strings.HasSuffix(msg, legacyNextPass) || len(msg) > maxConditionMessage-tag30Margin {
+				t.Errorf("%s, %s: %d bytes (margin %d), or the next pass is not its end", ename, where, len(msg),
+					maxConditionMessage-len(msg))
+			}
 		}
 	}
 }
