@@ -343,10 +343,10 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	// only after, if at all: in another order the next pass realigns the client (MUST 2 of lsn-main's addendum on eb2d6866). A
 	// rotation keeps the operator running.
 	stop := strings.Index(text, "To stop the operator, in this order:")
-	if stop < 0 || !strings.Contains(text, "To rotate the secret of the client, the operator running on: On a Keycloak that the operator runs, while another "+
+	if stop < 0 || !strings.Contains(text, "To rotate the secret of the client, the operator running on: on a Keycloak that the operator runs, while another "+
 		"platform may log in with a tagged `lsn-operator` there, or you cannot tell, or while step d of **The step of "+
 		"`v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no admin (step d). "+
-		"Then neither regenerate the client nor delete this Secret. Otherwise, regenerate the secret in Keycloak,") {
+		"Then do not rotate; to cut a secret that may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip of step d, regenerate the secret in Keycloak,") {
 		t.Fatal("no stop order or no rotation")
 	}
 	order := text[stop:]

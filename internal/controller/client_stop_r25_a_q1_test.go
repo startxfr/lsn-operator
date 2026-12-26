@@ -8,7 +8,8 @@ package controller
 
 // Adopted from reviewer A of lsn-security's round on 5442041a (zz_reva25_q1_test.go), with the setup of
 // TestRevA25FollowingTheUnauthorizedWayOutRunsD3 adapted to the gate that RH1 adds, and the guide's sentence in
-// TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale adapted to RH2; notes preallocated (prealloc).
+// TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale adapted to RH2; notes preallocated (prealloc); the end anchor of
+// TestRevA25TheSwitchParagraphStripsBeforeAnAdminWorks follows S1 of lsn-main's verdict on 2d669478.
 
 // Reviewer A (threat model of the text) of lsn-security's gate on 5442041a. Doc specs read identity.md; code-path specs show the
 // mechanism behind a text. Fake data only (example.org, fake-* names).
@@ -99,7 +100,8 @@ func TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale(t *testing.T) {
 			}
 			// The guide answers that note with the restore that step d forbids under its doubt.
 			// Adapted (RH2 of lsn-main's verdict on 5442041a): the answer now names the gate of step d.
-			if !strings.Contains(tag23Doc(t), "Put its new password in the Secret `<name>-keycloak-initial-admin`, or accept the note; never while step d of "+
+			if !strings.Contains(tag23Doc(t), "Put its new password in the Secret `<name>-keycloak-initial-admin` (its password from stdin, "+
+				"as in **A new bootstrap**), or disable it in Keycloak; never while step d of "+
 				"**The step of `v0.5` on a former Keycloak** gives the operator no admin: there, disable that admin in Keycloak "+
 				"instead (step d).") {
 				t.Error("setup: the guide no longer asks to put the new password in the Secret of the initial admin")
@@ -247,7 +249,7 @@ func TestRevA25FollowingTheUnauthorizedWayOutRunsD3(t *testing.T) {
 // (TestRevA24AWorkingInitialAdminOnACopyRunsTheCheckWithNoAdminGiven), and the switch paragraph, read before the switch, asks for
 // no strip and no withheld admin when no other platform logs in. Expected: FAILS on 5442041a.
 func TestRevA25TheSwitchParagraphStripsBeforeAnAdminWorks(t *testing.T) {
-	sw := between(t, tag23Doc(t), "At a switch of Keycloak", "Then switch the platform")
+	sw := between(t, tag23Doc(t), "At a switch of Keycloak", "Otherwise, when none of these doubts holds, switch the platform")
 	if !strings.Contains(sw, "do not name") {
 		t.Errorf("the switch paragraph does not ask to strip the roles of the realms that the records of this platform's Suites do "+
 			"not name before an admin works: %q", sw)

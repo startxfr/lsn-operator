@@ -250,8 +250,8 @@ realms there are a residual: **The step of `v0.5` on a former Keycloak**) the op
 clients stay, and once no app uses them the copies of their secrets that the Suite controls are deleted. The client of the
 operator in the master realm, `lsn-operator-<platform>`, stays too, with the admin roles of the realms that it created. Under
 `None` the operator never bootstraps again, so once no Suite needs that client, in this order:
-1. rule out a platform of the same name on this Keycloak: it uses the same client; with one, stop here, and rename or remove one
-   of them first;
+1. rule out a platform of the same name there: it uses that same client; with one, stop here, and tell the owners of both; never
+   remove or rename another platform yourself;
 2. check by hand whether the client `lsn-operator` of `v0.5` is there, whatever the annotation
    `lasuite.startx.fr/legacy-client-pending` says (the operator can clear it while that client stays), and in any case when the
    Secret `<name>-keycloak-operator-client` still names the client `lsn-operator` (this platform is still on `v0.5`; read its
@@ -692,7 +692,8 @@ bootstrap, which deletes that Secret, for instance). When Keycloak cannot say (a
 the bounds of the operator), no admin goes in that pass: the Secret of a given admin stays, and the message of `IdentityReady` says
 why. While the check cannot conclude, an initial admin that is already disabled is recorded as retired only when no used given admin
 waits to be deleted (a check that concludes records it in any case); once it is recorded that way, the operator does not check the
-client of `v0.5` again by itself: check by hand that the client `lsn-operator` is gone (master realm, Clients), and if it is there,
+client of `v0.5` again by itself, until step c deletes the Secret of the client (a new bootstrap clears that record): check by hand
+that the client `lsn-operator` is gone (master realm, Clients), and if it is there,
 follow **The client of `v0.5` by hand**. The check runs at every pass where an admin is about to go (a used given Secret to delete, or the initial
 admin to retire). It logs in with the given admin only once that admin was used, else with the initial admin; a given Secret that the
 operator did not use is never tried by the check (a bootstrap and the step of the client of `v0.5` still try it first). The check
@@ -722,8 +723,10 @@ While this step fails, the message of `IdentityReady` says why at every pass, an
 admins of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak that it runs), since they are the
 only ones that can delete that client; if the roles cannot be given before the move, the platform stays on the client of `v0.5`. A client
 of `v0.5` that made more than 555 realms holds more roles than the operator copies, and a client of the platform that made more than
-about 555 realms holds more than it reads: an admin of Keycloak gives the roles by hand (**The client of `v0.5` by hand**), or checks that
-`lsn-operator-<platform>` holds them, then deletes the client `lsn-operator`. The next pass sees it gone (its lookup is empty and
+about 555 realms holds more than it reads: an admin of Keycloak gives the roles by hand (**The client of `v0.5` by hand**), or
+checks that `lsn-operator-<platform>` holds them; then delete the client `lsn-operator` only once no other platform of this
+Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, and tell the owners. The next pass sees
+it gone (its lookup is empty and
 `master-realm` is listed), clears the mark, then retires the initial admin.
 
 Shared Keycloaks and the client of `v0.5`, until `v0.13`:
@@ -803,7 +806,12 @@ Then, on the Keycloak that the platform names now, at its own URL, with an admin
   without `--dry-run=server`), and the initial admin of `<name>-keycloak-initial-admin` disabled there with an admin of your own on
   this Keycloak: through the console of an admin that works; the `bootstrap-admin` command of Keycloak only when no admin works, and
   then with every node of Keycloak stopped, as its guide says (**The console**); if you have none, keep the mark, give no
-  bootstrap-admin Secret, tell the owners and stop: do not switch a platform to that Keycloak. The operator later records the
+  bootstrap-admin Secret, tell the owners and stop: do not switch a platform to that Keycloak. On a Keycloak that the operator runs,
+  stopping every node stops Keycloak for every platform that uses it, and the operator starts a node again: never stop it for this
+  while another platform may use it, or you cannot tell; then keep the mark, give no bootstrap-admin Secret, tell the owners and
+  stop. On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and stop. Where a pod
+  of the Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, never on
+  a command line. The operator later records the
   disabled initial admin as retired; under this doubt, do not restore the initial
   admin in its Secret and give no bootstrap-admin Secret, whatever `IdentityReady` asks; if you cannot make sure, do not switch the
   platform to that Keycloak. With no records, look in the console of this Keycloak (master realm, Clients): no client `lsn-operator`
@@ -870,7 +878,8 @@ the live one:
   - for every other admin, client or realm, tell its owner.
 - After a copy of a Keycloak that this platform's operator ran, its former initial admin and the admins that your team gave it are
   admins of this Keycloak too: disable its former initial admin here (on a Keycloak that the operator runs, the user of
-  `<name>-keycloak-initial-admin`; never a password changed in Keycloak only); change or disable the admins that your team gave it,
+  `<name>-keycloak-initial-admin`; never a password changed in Keycloak only), unless another platform or a person uses it, or you
+  cannot tell: tell its owner (on an external Keycloak, offer it to its owner); change or disable the admins that your team gave it,
   unless another platform or a person uses them, or you cannot tell: tell its owner.
 - A former managed Keycloak after a switch to an external one: the Keycloak resource, its Route or Ingress and its database keep
   running, owned by this SuitePlatform: they are deleted with it. If another platform or another Keycloak instance may use them
@@ -895,11 +904,22 @@ except in the pass of a plain move from `lsn-operator` (its Secret named it), wh
 it. A `SuitePlatform` has no namespace, so the event is in the namespace `default`:
 `KUBERC=off command kubectl get events -n default --field-selector reason=LegacyClientStepRan,involvedObject.kind=SuitePlatform`. A
 delete that answers `404` (another writer deleted it first) sends no event: the note says that the roles were copied, and how many
-were not taken over. A delete that answered and whose check failed sends the event: the note says that the check did not confirm it,
+were not taken over; if another `lsn-operator` is listed then, under another id, the note says so too, and the mark stays, and if
+v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the
+operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (identity.md, The step
+of v0.5 on a former Keycloak, step d); on an external one, tell its owner (Shared Keycloaks, above: move one cluster at a time, and
+tell the owner). If the check after that `404` fails, the note still says that the roles were copied, and the mark and the admins
+stay. A delete that answered and whose check failed sends the
+event: the note says that the check did not confirm it,
 and the mark and the admins stay. A delete that answered while `lsn-operator` is still listed with the same id sends no event: the
-note says that the operator cannot tell; listed under another id, another `lsn-operator` appeared since: the event comes, and the
-mark and the admins stay. A delete with no verdict (a `5xx`, such as a `504` of a gateway, or no answer) may have taken effect: the
-note says so, the mark and the admins stay, and no event ever says it (a residual); with no event and `lsn-operator` gone, read the
+note says that the operator cannot tell, and when a later pass finds it gone (a stale read), no event ever says that this pass
+deleted it; listed under another id, another `lsn-operator` appeared since: the event comes, and the mark stays, and if v0.5 tagged
+it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the operator runs,
+while another platform may log in with it, or you cannot tell, give the operator no admin now (identity.md, The step of v0.5 on a
+former Keycloak, step d); on an external one, tell its owner (Shared Keycloaks, above: move one cluster at a time, and tell the
+owner). A delete with no verdict (a `5xx`, such as a `504` of a gateway, or no
+answer) may have taken effect: the note says so, and that the roles were copied; the mark and the admins stay, and no event ever
+says it (a residual); with no event and `lsn-operator` gone, read the
 role mapping of `lsn-operator-<platform>` (master realm, Clients, `lsn-operator-<platform>`, Service accounts roles) to see what was
 copied.
 
@@ -907,7 +927,8 @@ An initial admin that Keycloak refuses (its password was changed) is tried at th
 retire: two refused logins per pass, which count twice against the brute-force detection of Keycloak. A given admin that was used and
 whose password changed since is tried first by that check at every pass while the check cannot conclude (the message names its Secret
 as refused), and twice per pass once the check concludes and the delete of that Secret waits (the check, then the delete): it
-counts against the brute-force detection too. Fix or delete that Secret. A bootstrap, and the step of the client of
+counts against the brute-force detection too. Fix or delete that Secret; never fix it while step d of **The step of `v0.5` on a
+former Keycloak** gives the operator no admin: there, delete it (step d). A bootstrap, and the step of the client of
 `v0.5` (an upgrade from `v0.5`), try the given admin first whether it was used or not: a given Secret with a stale password is one
 more refused login at each of their passes.
 
@@ -923,7 +944,8 @@ disabled again: the operator disables it once per bootstrap that it makes with t
 was changed is tried again at every pass, which Keycloak records as a failed login each time: at least every three minutes while the
 platform is ready with a note (every 30 seconds while the move to HTTPS, the roll of the pods over HTTPS or the close of HTTP
 waits), every 30 seconds while
-`IdentityReady` is `False` with a reason. Put its new password in the Secret `<name>-keycloak-initial-admin`, or accept the note;
+`IdentityReady` is `False` with a reason. Put its new password in the Secret `<name>-keycloak-initial-admin` (its password from
+stdin, as in **A new bootstrap**), or disable it in Keycloak;
 never while step d of **The step of `v0.5` on a former Keycloak** gives the operator no admin: there, disable that admin in Keycloak
 instead (step d). The record is on the Secret
 `<name>-keycloak-operator-client` and is forgotten when the client is bootstrapped again with the initial admin, so a Keycloak with a
@@ -934,13 +956,20 @@ new database gets its new initial admin disabled too.
   console of an admin that works; the Keycloak command `bootstrap-admin` only when no admin works, and then with every node of
   Keycloak stopped, as its guide says, in a pod of the Keycloak image on its database (check its options on your Keycloak version,
   use a user name that is
-  not the initial one, and let it prompt for the password: never on its command line); the user that it makes is temporary, so create a normal admin user in the console with it, then delete
-  the temporary one.
+  not the initial one, and let it prompt for the password: never on its command line); the user that it makes is temporary, so
+  create a normal admin user in the console with it, then delete the temporary one. On a Keycloak that the operator runs, stopping
+  every node stops Keycloak for every platform that uses it, and the operator starts a node again: never stop it for this while
+  another platform may use it, or you cannot tell; then keep the mark, give no bootstrap-admin Secret, tell the owners and stop. On
+  a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and stop. Where a pod of the
+  Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, never on a
+  command line.
 - **A new bootstrap.** On a Keycloak that the operator runs: while a platform other than this one, of any cluster and through any
   address (its Route or Ingress, a gateway in front of them, or a copy of its data), may log in with a tagged `lsn-operator` there,
   or you cannot tell, give the operator no admin (no bootstrap-admin Secret, and the initial admin of
   `<name>-keycloak-initial-admin` disabled: step d of **The step of `v0.5` on a former Keycloak**) and do not delete the Secret
-  `<name>-keycloak-operator-client` (its step c); keep the mark, and tell the owners. If the client of the operator is deleted or
+  `<name>-keycloak-operator-client` (its step c); keep the mark, and tell the owners. Otherwise, after the strip of step d, if the
+  client of the operator is
+  deleted or
   disabled in Keycloak, or the Keycloak has a new database, the operator cannot bootstrap it again with a
   disabled admin (a secret changed in
   Keycloak is **A refused client**, below): the
@@ -975,7 +1004,7 @@ new database gets its new initial admin disabled too.
   the client `lsn-operator` is gone; if it is there, once the new bootstrap works, follow **The client of `v0.5` by hand**. If the
   reason says instead that the step was recorded for another Keycloak, follow **The step of `v0.5` on a former Keycloak**. On a
   Keycloak that the operator runs, it checks that client again by itself after the new bootstrap, on that same Keycloak, unless
-  another platform of this cluster names the same Admin URL.
+  another platform of this cluster names the same Admin URL; then check it by hand (**The client of `v0.5` by hand**).
 - **A client of `v0.5` that waits.** A platform still on the client `lsn-operator` of `v0.5` moves to its own client only once
   the credentials of its Secret log in on this Keycloak, or once Keycloak refuses them as gone or disabled (`invalid_client`) and
   the lookup of the master realm does not find the client either. Otherwise `IdentityReady` is `False`, and the operator copies
@@ -995,7 +1024,8 @@ new database gets its new initial admin disabled too.
     - a secret changed: ask who did first (it may be the stop of another cluster that shares this Keycloak). On a Keycloak that the
       operator runs, while another platform may log in with a tagged `lsn-operator` there, or you cannot tell, or while step d of
       **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no admin (step d).
-      Otherwise, the way out of **A refused client** (delete the Secret `<name>-keycloak-operator-client`, give an admin), which
+      Otherwise, after the strip of step d, the way out of **A refused client** (delete the Secret
+      `<name>-keycloak-operator-client`, give an admin), which
       makes
       `lsn-operator-<platform>`; then **The client of `v0.5` by hand**.
   - No verdict (a login or a lookup with no answer, another 401 than `invalid_request`): the next pass asks again by itself; if it lasts, check Keycloak
@@ -1009,8 +1039,10 @@ new database gets its new initial admin disabled too.
   Secret first from its second pass on: the operator marks it with the annotation `lasuite.startx.fr/client-refused` on the Secret
   of the client, which only chooses that text, is safe to remove, and may come back with a restore of the Secret.
 
-  First rule out a platform of the same name on this Keycloak: with one, the way out moves the refusal to the other platform;
-  rename or remove one of them. Find the id of the client with
+  First rule out a platform of the same name on this Keycloak. With a platform of the same name on this Keycloak, the way out moves
+  the refusal to the other one: stop, and tell the owners of both; on a Keycloak that the operator runs, that platform is another
+  cluster's: its owner renames or removes theirs; never delete or re-create this SuitePlatform for it (that deletes its Keycloak
+  and, with a managed database, its realms and users), and never another platform's. Find the id of the client with
   `kcadm.sh get clients -r master -q clientId=lsn-operator-<platform> --fields id --config <path>`. To tell the cause, read the
   settings of the client without its secret:
   `kcadm.sh get clients/<id> -r master --fields bearerOnly,publicClient,serviceAccountsEnabled --config <path>` (keep `--fields`:
@@ -1019,7 +1051,7 @@ new database gets its new initial admin disabled too.
   If you did not change the secret, ask who did first: it may be a stop (To stop the operator, below), which the way out undoes.
   On a Keycloak that the operator runs, while another platform may log in with a tagged `lsn-operator` there, or you cannot tell, or
   while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no
-  admin (step d). The way out: delete the Secret
+  admin (step d). Otherwise, after the strip of step d, the way out: delete the Secret
   `<namespace>/<name>-keycloak-operator-client` and give an admin of the master realm in the same step (**A new bootstrap**; on an
   external Keycloak, the admin of `adminSecretRef`, never a bootstrap-admin Secret), and do not
   restore that Secret from a backup or from Git. The delete is no immediate revocation: the old secret stays valid in Keycloak
@@ -1112,22 +1144,31 @@ new database gets its new initial admin disabled too.
   A 401 `invalid_request` comes from a client whose service-account user is disabled: find that user through the Service accounts
   tab of the client (the search of users hides service-account users). Ask who disabled it before you enable it: it may be a
   revocation that an admin of Keycloak made on purpose, after which the client would come back with the same secret. After a
-  revocation: first the way out (delete the Secret, give an admin; `IdentityReady` then says that the client was bootstrapped but
+  revocation: on a Keycloak that the operator runs, while another platform may log in with a tagged `lsn-operator` there, or you
+  cannot tell, or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the
+  operator no admin (step d); otherwise, after the strip of step d, first the way out (delete the Secret, give an admin;
+  `IdentityReady` then says that the client was bootstrapped but
   cannot log in), and only then enable the user with `kcadm.sh update users/<user-id> -r master -s enabled=true --config <path>`.
   Otherwise, enable it (never the user of the client `lsn-operator` of `v0.5`: **A client of `v0.5` that waits**).
 
   A bearer-only client that kept a secret gets 400 `invalid_client` ("Bearer-only not allowed"), and the operator says that it
-  cannot log in (one whose secret Keycloak cleared gets `unauthorized_client`: the bearer-only step above). After a revocation: first the way out (the realign clears the kept secret while the client is still bearer-only),
+  cannot log in (one whose secret Keycloak cleared gets `unauthorized_client`: the bearer-only step above). After a revocation: on a
+  Keycloak that the operator runs, while another platform may log in with a tagged `lsn-operator` there, or you cannot tell, or
+  while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no
+  admin (step d); otherwise, after the strip of step d, first the way out (the realign clears the kept secret while the client is
+  still bearer-only),
   then `bearerOnly=false` as above, and the next pass sets the new secret. Otherwise, set `bearerOnly=false`, then use the way out.
 
   Disabling or deleting `lsn-operator-<platform>` in Keycloak is no revocation while the operator holds an admin that works (always
   on an external Keycloak, through its `adminSecretRef`): Keycloak answers `invalid_client` for a disabled client too, and the
   next pass enables it, or makes it again, with the `clientSecret` of the Secret.
 
-  To rotate the secret of the client, the operator running on: On a Keycloak that the operator runs, while another platform may log
+  To rotate the secret of the client, the operator running on: on a Keycloak that the operator runs, while another platform may log
   in with a tagged `lsn-operator` there, or you cannot tell, or while step d of **The step of `v0.5` on a former Keycloak** keeps
-  the mark: never delete this Secret, and give the operator no admin (step d). Then neither regenerate the client nor delete this
-  Secret. Otherwise, regenerate the secret in Keycloak, then delete the Secret (the way out); the operator makes a new random secret
+  the mark: never delete this Secret, and give the operator no admin (step d). Then do not rotate; to cut a secret that may have
+  leaked, regenerate it in Keycloak and keep this Secret (**To stop the operator**). Otherwise, after the strip of step d,
+  regenerate the secret in Keycloak,
+  then delete the Secret (the way out); the operator makes a new random secret
   and realigns the
   client. A regenerate alone holds only while the record holds and the
   client stays enabled and in place: a new endpoint URL or Keycloak resource, a remake that stopped half way, or a client disabled or
@@ -1193,15 +1234,19 @@ new database gets its new initial admin disabled too.
   front of them, or a copy of its data), may log in with a tagged `lsn-operator` there, or you cannot tell, give the operator no
   admin (no bootstrap-admin Secret, and the initial admin of `<name>-keycloak-initial-admin` disabled: step d of **The step of
   `v0.5` on a former Keycloak**) and do not do its step c; keep the mark, and tell the owners. Otherwise, remove from that
-  `lsn-operator` the `<realm>-realm` roles of the realms that the records of this platform's Suites do not name, as in step d: strip
+  `lsn-operator`, on that Keycloak only, at its own address (never through an address that still reaches the Keycloak that the
+  platform leaves), the `<realm>-realm` roles of the realms that the records of this platform's Suites do not name, as in step d:
+  strip
   them before the switch, or give no admin until you have. A copy or a restore brings back the admins of its source as they were
   there, an initial admin enabled with the password of `<name>-keycloak-initial-admin` included, and the operator may use it at its
   first pass, before you can disable it: under the doubt of d, never point the platform, its URL or its Keycloak resource at such a
-  copy or restore; keep it where it is, and tell the owners. A platform still on `v0.5` switched to a copy: its move logs in with
+  copy or restore; keep it where it is, tell the owners and stop there. A platform still on `v0.5` switched to a copy: its move logs
+  in with
   the copied `lsn-operator`, copies every
   `<realm>-realm` role that it holds and deletes it, at the first pass where its credentials log in and an admin works, on an
   external Keycloak too; while a platform other than this one may log in with that `lsn-operator`, or you cannot tell, do not switch
-  it, and tell the owners. Then switch the platform, then follow **The step of `v0.5` on a former Keycloak** on the new Keycloak:
+  it, tell the owners and stop there. Otherwise, when none of these doubts holds, switch the platform, then follow **The step of
+  `v0.5` on a former Keycloak** on the new Keycloak:
   its step c deletes the Secret `<name>-keycloak-operator-client` as soon as step d
   allows, for a new random secret (deleted before the switch, a pass in between makes the client again on the former Keycloak with
   the new secret, which the new Keycloak then uses too), never while it names `lsn-operator` (a platform still on `v0.5` keeps that

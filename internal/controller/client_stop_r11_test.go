@@ -179,7 +179,7 @@ func TestTheWayOutOfAForeignMarkSaysWhatItDrops(t *testing.T) {
 		"resource (whoever may write the Secret may write that mark: never take the former Keycloak from it): "+
 		"note it, since the delete of the Secret lasuite-dev/dev-keycloak-operator-client drops its mark; what a "+
 		"former Keycloak holds is a residual for its owner, nothing through a former URL; on a Keycloak that the "+
-		"operator runs, give no admin while another platform may log in with a tagged lsn-operator here "+
+		"operator runs, give no admin while another platform may log in with a tagged lsn-operator here, or you cannot tell "+
 		"(identity.md, The step of v0.5 on a former Keycloak)") ||
 		strings.Contains(why, "checks it again") {
 		t.Errorf("first refused pass: %q", why)
@@ -227,7 +227,8 @@ func TestTheSwitchSentenceKeepsTheStepOfV05(t *testing.T) {
 		"and through any address (its Route or Ingress, a gateway in front of them, or a copy of its data), may log in with a tagged "+
 		"`lsn-operator` there, or you cannot tell, give the operator no admin (no bootstrap-admin Secret, and the initial admin of "+
 		"`<name>-keycloak-initial-admin` disabled: step d of **The step of `v0.5` on a former Keycloak**) and do not do its step c")
-	del := strings.Index(sentence, "Then switch the platform, then follow **The step of `v0.5` on a former Keycloak** on the new "+
+	// S1 of lsn-main's verdict on 2d669478: the switch keeps and stops, then "Otherwise, when none of these doubts holds".
+	del := strings.Index(sentence, "Otherwise, when none of these doubts holds, switch the platform, then follow **The step of `v0.5` on a former Keycloak** on the new "+
 		"Keycloak: its step c deletes the Secret `<name>-keycloak-operator-client`")
 	after := strings.Index(sentence, "What the former Keycloak holds stays there, as the residuals of that section, for its owner:")
 	if first < 0 || switched < first || del < switched || after < del {

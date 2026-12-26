@@ -297,7 +297,7 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				"former Keycloak from it. What a former Keycloak holds is a residual for its owner: nothing through a "+
 				"former URL. On this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; on a "+
 				"Keycloak that the operator runs, if another platform may log in with a tagged lsn-operator here, or you "+
-				"cannot tell, give the operator no admin, keep the mark, tell the owners and stop there (step d); otherwise give "+
+				"cannot tell, give the operator no admin, keep the mark, tell the owners and stop there (step d); otherwise, after the strip of step d (remove from that lsn-operator the <realm>-realm roles of the realms that the records of this platform's Suites do not name), give "+
 				"lsn-operator-<platform> a new secret by the delete of the Secret of the client of the operator, which drops the "+
 				"mark, never while it names lsn-operator; then the client lsn-operator of v0.5 here (identity.md, The client of "+
 				"v0.5 by hand)") {
@@ -334,7 +334,7 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 // TestTheSharedLegacyNoteKeepsItsGuard (lsn-main's verdict on ff94f655, mutant MU1): the note of a shared Keycloak points to the
 // canonical hand step and keeps the client of v0.5 until no other platform of this Keycloak uses it.
 func TestTheSharedLegacyNoteKeepsItsGuard(t *testing.T) {
-	for _, want := range []string{"check by hand that it is gone (identity.md, The client of v0.5 by hand), then delete the client " +
+	for _, want := range []string{"check by hand whether it is gone (identity.md, The client of v0.5 by hand), then delete the client " +
 		"lsn-operator only once no other platform of this Keycloak, of any cluster, may still log in with it",
 		"(identity.md, The client of v0.5 by hand)"} {
 		if !strings.Contains(sharedLegacyNote, want) {
@@ -472,8 +472,9 @@ func TestLegacyPendingHereNeedsAMarker(t *testing.T) {
 // TestTheManagedHintSaysUnlessRevokedOnPurpose (lsn-security's mutant V6): the hint of a Keycloak that the operator runs starts with
 // "unless the admins were revoked on purpose".
 func TestTheManagedHintSaysUnlessRevokedOnPurpose(t *testing.T) {
-	if h := (bootstrapTarget{givenSecret: "dev-keycloak-bootstrap-admin"}).hint(); !strings.HasPrefix(h,
-		"unless the admins were revoked on purpose, give an admin of the master realm") {
+	// After the gate of step d (lsn-main's verdict on 2d669478).
+	if h := (bootstrapTarget{givenSecret: "dev-keycloak-bootstrap-admin", clientSecret: "lasuite-dev/dev-keycloak-operator-client"}).hint(); !strings.HasPrefix(h,
+		"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, unless the admins were revoked on purpose, give an admin of the master realm") {
 		t.Errorf("hint %q", h)
 	}
 }

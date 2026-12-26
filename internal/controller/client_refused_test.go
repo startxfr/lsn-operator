@@ -1046,8 +1046,9 @@ func TestTheFirstRefusedPassPointsToTheRightProcedure(t *testing.T) {
 	for ext, want := range map[string]string{
 		"dev-admin": "the client lsn-operator-dev is refused as gone or disabled, or half made: read identity.md, A refused client, " +
 			"before you restore the admin of adminSecretRef; ",
-		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: read identity.md, A new bootstrap, " +
-			"before you give an admin; ",
+		// The gate first (lsn-main's verdict on 2d669478).
+		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, read identity.md, A " +
+			"new bootstrap, before you give an admin; ",
 	} {
 		why := runPass(t, passCase{external: ext, clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword()})
 		if !strings.HasPrefix(why, want) || strings.Contains(why, "stays refused") ||
@@ -1071,7 +1072,7 @@ func TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause(t *testing.T) {
 			"one), or for this one under another URL or Keycloak resource (whoever may write the Secret may write "+
 			"that mark: never take the former Keycloak from it): note it, since the delete drops its mark; what a "+
 			"former Keycloak holds is a residual for its owner, nothing through a former URL; on a Keycloak that the "+
-			"operator runs, give no admin while another platform may log in with a tagged lsn-operator here "+
+			"operator runs, give no admin while another platform may log in with a tagged lsn-operator here, or you cannot tell "+
 			"(identity.md, The step of v0.5 on a former Keycloak)") {
 			t.Errorf("%s: a mark of another Keycloak hides the v0.5 clause: %q", name, why)
 		}

@@ -69,9 +69,11 @@ func TestRevB24ADeleteAnsweredWith504FailsClosed(t *testing.T) {
 	_, note2 := d.pass()
 	e, o := revb24Drain(rec)
 	t.Logf("pass 1 note %.300q; pass 2 note %.200q; events %d/%d", note1, note2, e, o)
+	// Pass 2, which only finds lsn-operator gone, never claims a delete (lsn-main's addendum 1 on 2d669478: the note2 side back).
 	if e+o != 0 || !strings.Contains(note1, "the delete of the client lsn-operator of the operator v0.5 got no verdict: it may have "+
-		"taken effect; the mark stays, so the operator keeps the admins of the master realm that it holds") {
-		t.Errorf("a 504 at the delete: events %d/%d; pass 1 %q", e, o, note1)
+		"taken effect; the roles it may take over were copied; the mark stays, so the operator keeps the admins of the master realm "+
+		"that it holds") || note2 != "" {
+		t.Errorf("a 504 at the delete: events %d/%d; pass 1 %q; pass 2 %q", e, o, note1, note2)
 	}
 }
 

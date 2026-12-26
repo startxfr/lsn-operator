@@ -36,7 +36,9 @@ var formerKeycloakBanned = []string{"under the guard", "at the address that your
 	"regenerate the secrets of the other confidential clients", "the other first steps of **a copy**",
 	"former address", "log in at the former", "<former-url>", "at the address of your records", "clean that",
 	"remove the clients of this suite", "to revoke by hand", "check before acting", "shown not to reach",
-	"not to share its database", "remove that mark", "remove the mark", "remove the annotation"}
+	"not to share its database", "remove that mark", "remove the mark", "remove the annotation",
+	// The MUST of lsn-main's verdict on 2d669478: a platform of the same name is never renamed or removed by this one.
+	"rename or remove one of them"}
 
 // tag28RecordMismatchWarnings are the two Warnings of a deleted Suite whose record names another Keycloak.
 func tag28RecordMismatchWarnings(t *testing.T) []string {
@@ -201,25 +203,26 @@ func TestNoTextOfAnyKindSendsAPersonToAFormerKeycloak(t *testing.T) {
 	}
 	// Another subject, each in its page and as its whole sentence only (RH3 of lsn-main's verdict on 5442041a): the Database object
 	// of CloudNativePG, the labels of a namespace.
-	other := map[string]string{
-		"identity.md":       "# 1. let cloudnativepg drop the database, then delete its database object.",
-		"deploying-apps.md": "to take over a namespace that the operator labelled, remove the annotation and then change the labels.",
+	other := map[string][]string{
+		"identity.md":       {"# 1. let cloudnativepg drop the database, then delete its database object."},
+		"deploying-apps.md": {"to take over a namespace that the operator labelled, remove the annotation and then change the labels."},
+		// The guard of the egress checks, scoped to its two sentences (R2 N5 of lsn-main's verdict on 2d669478).
+		"upgrading.md": {"these three checks dial under the guard below too,", "host that a team writes under the guard above only"},
 	}
 	for name, text := range texts {
 		if text == "" && !strings.Contains(name, "no mark") && !strings.HasSuffix(name, "bare") {
 			t.Errorf("setup: %s is empty", name)
 		}
 		folded := strings.ToLower(strings.Join(strings.Fields(strings.NewReplacer("//", " ", "<br />", " ").Replace(text)), " "))
-		if sentence, ok := other[filepath.Base(name)]; ok && strings.HasSuffix(name, ".md") {
-			if n := strings.Count(folded, sentence); n != 1 {
-				t.Errorf("%s: the sentence on another subject is there %d times, want 1: %q", name, n, sentence)
+		if sentences, ok := other[filepath.Base(name)]; ok && strings.HasSuffix(name, ".md") {
+			for _, sentence := range sentences {
+				if n := strings.Count(folded, sentence); n != 1 {
+					t.Errorf("%s: the sentence on another subject is there %d times, want 1: %q", name, n, sentence)
+				}
+				folded = strings.Replace(folded, sentence, "", 1)
 			}
-			folded = strings.Replace(folded, sentence, "", 1)
 		}
 		for _, b := range formerKeycloakBanned {
-			if b == "under the guard" && filepath.Base(name) == "upgrading.md" {
-				continue
-			}
 			if strings.Contains(folded, b) {
 				t.Errorf("%s holds %q", name, b)
 			}
@@ -288,10 +291,15 @@ func TestTheTag28DocSentences(t *testing.T) {
 			"initial admin of `<name>-keycloak-initial-admin` disabled there with an admin of your own on this Keycloak: " +
 			"through the console of an admin that works; the `bootstrap-admin` command of Keycloak only when no admin works, " +
 			"and then with every node of Keycloak stopped, as its guide says (**The console**); if you have none, keep the " +
-			"mark, give no bootstrap-admin Secret, tell the owners and stop: do not switch a platform to that Keycloak. The " +
-			"operator later records the disabled initial admin as retired; under this doubt, do not restore the initial admin " +
-			"in its Secret and give no bootstrap-admin Secret, whatever `IdentityReady` asks; if you cannot make sure, do not " +
-			"switch the platform to that Keycloak.",
+			"mark, give no bootstrap-admin Secret, tell the owners and stop: do not switch a platform to that Keycloak. On a " +
+			"Keycloak that the operator runs, stopping every node stops Keycloak for every platform that uses it, and the " +
+			"operator starts a node again: never stop it for this while another platform may use it, or you cannot tell; then " +
+			"keep the mark, give no bootstrap-admin Secret, tell the owners and stop. On a Keycloak that the operator runs, if " +
+			"no admin works, keep the mark, give no admin, tell the owners and stop. Where a pod of the Keycloak image runs " +
+			"`bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, never on a command " +
+			"line. The operator later records the disabled initial admin as retired; under this doubt, do not restore the " +
+			"initial admin in its Secret and give no bootstrap-admin Secret, whatever `IdentityReady` asks; if you cannot make " +
+			"sure, do not switch the platform to that Keycloak.",
 		// b: the managed part, and the login check.
 		"then check a login with it (`kcadm.sh config credentials --server <url> --realm master --user <user> --config <path>`, " +
 			"which prompts: the rules of **A refused client**).",
@@ -352,7 +360,7 @@ func TestTheNotesOfTheStepAfterADeleteAreFixed(t *testing.T) {
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "dev"}, Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev"}}
 	_, mgd := revb24Managed()
 	got := refusedClientOrder(sp, mgd, markedCreds(""), keycloak.ClientCredentials{ClientID: "lsn-operator-dev"})
-	if !strings.Contains(got, "step d); otherwise, delete it first,") ||
+	if !strings.Contains(got, "step d); otherwise, after the strip of step d, delete it first,") ||
 		strings.Contains(got, "otherwise, then") {
 		t.Errorf("the order after the gate: %q", got)
 	}
