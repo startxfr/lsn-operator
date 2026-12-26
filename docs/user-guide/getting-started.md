@@ -305,7 +305,7 @@ the Secret `dev-keycloak-initial-admin` in `lasuite-dev` is disabled by the oper
 client works (see [Identity](identity.md#the-initial-admin-of-a-managed-keycloak)): make a permanent admin
 for the console before you rely on it, as **The console** of that section says. The Keycloak command
 `bootstrap-admin` wants every node of Keycloak stopped first. Stopping every node stops Keycloak for every
-platform that uses it: tell their owners first; on a Keycloak that the operator runs, the operator keeps
+platform that uses it: get their owners' word first; on a Keycloak that the operator runs, the operator keeps
 at least 1 instance, so this guide has no supported step to stop every node there: that route is a
 residual for v0.12.
 

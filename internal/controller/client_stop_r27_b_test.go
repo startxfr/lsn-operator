@@ -8,6 +8,9 @@ package controller
 
 // Adopted from reviewer B of lsn-security's round on 447957c4 (zz_revb27_test.go), as given unless said below.
 // Extended: three rows of TestRevB27AnOAuthCodeOnAnAnswerOfNoServiceIsNoRefusal (lsn-main's ruling on 2cf66ab0), marked there.
+// Adapted (lsn-main's verdict on 2cf66ab0 + 35f05141): a refusal of that table opens with the doubt of a revocation (S6), then the gate in lower case; in
+// TestRevB27TheRestoreOfTheCheckGoesThroughTheGate, the state of the gone Secret asks for nothing any more (S3): it is read apart,
+// for the note of S3 and no ask.
 
 // Reviewer B, gate on 8b26bd37 (round 27, Q2): the asks of an admin on a Keycloak that the operator runs, in the states that the matrix
 // of TestTheGateOfDComesBeforeEveryAskInEveryState does not reach, the continuation of the gate on the wire, and the texts at the
@@ -232,13 +235,22 @@ func TestRevB27TheHintOfBootstrapHasTheGateInEveryMarkState(t *testing.T) {
 func TestRevB27TheRestoreOfTheCheckGoesThroughTheGate(t *testing.T) {
 	states := map[string]revb27World{
 		"the check's restore, the initial admin refused": {bootstrapped: true, initial: true, given: true, initialErr: wrongPassword()},
-		"the check's restore, its Secret gone":           {bootstrapped: true, given: true},
 	}
 	marks := map[string][]string{} // the check of D3 runs only with no mark
 	for name := range states {
 		marks[name] = []string{""}
 	}
 	revb27OutsideTheMatrix(t, states, marks)
+	// Its Secret gone: nothing names the initial admin, so no disable and no ask (S3 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+	_, note := revb27Run(t, revb27World{bootstrapped: true, given: true})
+	if !strings.Contains(note, "was not found: never write it by hand") {
+		t.Errorf("the check's restore, its Secret gone: no note of S3: %q", note)
+	}
+	for _, ask := range tag30Asks {
+		if strings.Contains(strings.ToLower(note), ask) {
+			t.Errorf("the check's restore, its Secret gone: the ask %q: %q", ask, note)
+		}
+	}
 }
 
 // TestRevB27AnAdminThatIsNeededHasTheGate (Q2, the step note under this target's mark, the move): "waiting for the initial admin of
@@ -327,7 +339,8 @@ func TestRevB27AnOAuthCodeOnAnAnswerOfNoServiceIsNoRefusal(t *testing.T) {
 		t.Logf("%s: %q", name, why)
 		want := head + gateThenNoAnswer
 		if c.refusal {
-			want = head + gateThenRefusal
+			want = "If it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: o" + head[1:] +
+				gateThenRefusal
 		}
 		if !strings.HasPrefix(why, want) {
 			t.Errorf("%s: the gate does not continue as it should (want %q):\n%q", name, want[len(head):], why)

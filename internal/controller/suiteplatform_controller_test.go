@@ -527,7 +527,9 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(reconcileOnce()).To(BeNumerically(">", 0))
 		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonComponentNotReady)
-		Expect(c.Message).To(HavePrefix("waiting for the initial admin of Keycloak (Secret ctl-sp-kc-keycloak-initial-admin)"))
+		// S3 of lsn-main's verdict on 2cf66ab0 + 35f05141: the Keycloak operator writes that Secret, never a person.
+		Expect(c.Message).To(HavePrefix("waiting for the initial admin of Keycloak (Secret ctl-sp-kc-keycloak-initial-admin, which the " +
+			"Keycloak operator writes: never write it by hand)"))
 		own := &corev1.Secret{}
 		ownKey := client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak-operator-client"}
 		Expect(k8sClient.Get(ctx, ownKey, own)).To(Succeed())

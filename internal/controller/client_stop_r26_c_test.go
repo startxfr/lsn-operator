@@ -10,6 +10,9 @@ package controller
 // 2d669478: two known sentences (S1, S9), the listed blocks (To rotate in lower case, the bearer-only paragraph), the continuation of
 // a 401 that is not Keycloak's, the whole texts of the Admin API's 500, the strip of step d in the gate, the digest taken after the
 // fold, the failure tail of legacyNote (SHOULD 8 of lsn-main's verdict on 8b26bd37), and gofmt.
+// Adapted again (lsn-main's verdict on 2cf66ab0 + 35f05141): the rotation and the stop are listed by their new first words (S4);
+// invalid_request opens with the doubt of a revocation (S6); the digest is taken again; the text of a client that holds too many
+// roles names it once (addendum 1).
 
 // Reviewer C of lsn-security's gate on 2d669478 (Q3, Q4). Fake data only (example.org, fake-* names).
 
@@ -399,13 +402,14 @@ var revc26GateBlocks = map[string]string{
 	"identity.md: - A refused client. Keycloak answers the login of the client lsn-opera":      "no order: what the operator says from the second pass on (refusedClientOrder, which has the gate)",
 	"identity.md: If you did not change the secret, ask who did first: it may be a stop ":      "gate",
 	"identity.md: A 401 invalid_request comes from a client whose service-account user i":      "gate",
-	"identity.md: To rotate the secret of the client, the operator running on: on a Keyc":      "gate",
+	// The rotation and the stop open with the rule-out of a platform of the same name (S4 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+	"identity.md: First rule out a platform of the same name on this Keycloak (A refused": "gate",
 	// The gate added by lsn-main's addendum 1 on 2d669478.
 	"identity.md: A bearer-only client that kept a secret gets 400 invalid_client (\"Bear": "gate",
 	// Added on adoption of lsn-main's addendum 1 on 447957c4 (N1): a rule that keeps a Secret, no order.
 	"identity.md: What the operator cannot check is a note in the message of IdentityRea": "another Secret: never delete the Secret of " +
 		"the initial admin (N1)",
-	"identity.md: To stop the operator, in this order: first revoke every admin of the m":  "the stop: every admin of the master realm is revoked first, so no pass can run the step",
+	"identity.md: To stop the operator, in this order: first rule out a platform of the ":  "the stop: every admin of the master realm is revoked first, so no pass can run the step",
 	"upgrading.md: - An immutable Secret of a Suite stops it (from v0.11.1): a Secret tha": "another Secret: the Secrets of a Suite",
 	"upgrading.md: - A Secret that a Suite writes or reads and does not control (made by ": "another Secret: the Secrets of a Suite",
 }
@@ -486,6 +490,10 @@ func TestRevC26EveryOtherReasonGivesTheWholeGateInEveryMarkState(t *testing.T) {
 			want := gate(keep)
 			if name == "a 401 not Keycloak's" {
 				want = strings.TrimSuffix(want, "follow identity.md, A refused client: ") + gateThenNoAnswer
+			} else {
+				// Adapted (S6 of lsn-main's verdict on 2cf66ab0 + 35f05141): a refusal in Keycloak's words opens with the doubt of a revocation, then the gate
+				// in lower case.
+				want = "If it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: o" + want[1:]
 			}
 			if why := revc26LoginWhy(t, mark, false, err); !strings.HasPrefix(why, want) {
 				t.Errorf("%s, managed, mark %q: the reason does not open with the whole gate: %q", name, mark, why)
@@ -537,7 +545,8 @@ var revc26Whole = map[string]string{
 	"legacyNote own too many": "the client lsn-operator of the operator v0.5 is not deleted yet, so the operator keeps the admins " +
 		"of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak " +
 		"that it runs), the only ones that can delete it: lsn-operator-dev holds 5 roles, more than the " +
-		"operator reads (10000), so it cannot check that lsn-operator-dev holds the roles of the client of " +
+		// Adapted (addendum 1 of lsn-main's verdict on 2cf66ab0 + 35f05141): the client is named once.
+		"operator reads (10000), so it cannot check that it holds the roles of the client of " +
 		"v0.5: an admin of Keycloak checks it (identity.md, The client of v0.5 by hand); then delete the " +
 		"client lsn-operator only once no other platform of this Keycloak, of any cluster, may still log in " +
 		"with it; if one may, or you cannot tell, keep it, and tell the owners" + legacyNextPass,
@@ -593,6 +602,6 @@ func TestRevC26TheStepSectionIsWhole(t *testing.T) {
 	}
 }
 
-// revc26SectionDigest is the SHA-256 of tag26Section, taken after the fold of lsn-main's rulings on 2cf66ab0, once a person read the
-// section whole: any change of the section needs that reading again, and a new digest.
-const revc26SectionDigest = "826ffc423ae0e34249d7ecc1c3b2096e3251c8fe184b9cfdd9668de293e05824"
+// revc26SectionDigest is the SHA-256 of tag26Section, taken after the fold of lsn-main's verdict on 2cf66ab0 + 35f05141, once a person
+// read the section whole: any change of the section needs that reading again, and a new digest.
+const revc26SectionDigest = "2f03e5b359928de663c33b6e2af37d45ed7be715785910e6c8e543dbf7522122"

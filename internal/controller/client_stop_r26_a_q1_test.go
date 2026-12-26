@@ -9,6 +9,8 @@ package controller
 // Adopted from reviewer A of lsn-security's round on 2d669478 (zz_reva26_q1_test.go), with three setups adapted to the fold:
 // the sentence of S-B in TestRevA26ToRotateUnderTheDoubtLeavesAWayToCutTheSecret, the newcomer text of S2 in
 // TestRevA26ATaggedNewcomerIsCopiedAndDeletedAtTheNextPass, and "; otherwise" in TestRevA26TheForeignNoteKeepsTheStripOfDInItsOtherwise.
+// Adapted again (lsn-main's verdict on 2cf66ab0 + 35f05141): RA26-5 reads the hint with the stdin clause first (S1); RA26-9 reads the
+// S2 sentence.
 
 // Reviewer A (threat model of the text) of lsn-security's gate on 2d669478. Doc specs read identity.md (and getting-started.md);
 // code-path specs show the mechanism behind a text. Fake data only (example.org, fake-* names).
@@ -250,7 +252,9 @@ func revA26StepNote(t *testing.T) (*d3, string) {
 // Expected: FAILS on 2d669478.
 func TestRevA26TheStepNoteUnderThisMarkAsksForAnAdminWithNoGate(t *testing.T) {
 	_, note := revA26StepNote(t)
-	ask := strings.Index(note, "give an admin of the master realm in the Secret dev-keycloak-bootstrap-admin")
+	// Adapted (S1 of lsn-main's verdict on 2cf66ab0 + 35f05141): the stdin clause comes before the name of the Secret.
+	ask := strings.Index(note, "give an admin of the master realm, its password from stdin and never in --from-literal, in the "+
+		"Secret dev-keycloak-bootstrap-admin")
 	if ask < 0 {
 		t.Fatalf("setup: %q", note)
 	}
@@ -363,7 +367,9 @@ func TestRevA26TheOperatorKeepsOneNodeOfItsKeycloak(t *testing.T) {
 // disable, never change), when a disable in Keycloak would be recorded at the next pass. Expected: FAILS on 2d669478.
 func TestRevA26AnInitialAdminChangedInKeycloakOnlyIsDisabledNotAccepted(t *testing.T) {
 	// Adapted (N1 of lsn-main's addendum 1 on 447957c4): the answer is the disable, and the Secret is never written by hand.
-	s := between(t, tag23Doc(t), "`IdentityReady` is `False` with a reason. Disable it in Keycloak", "The record is on the Secret")
+	// Adapted again (S2 of lsn-main's verdict on 2cf66ab0 + 35f05141): the answer names the initial admin of this Keycloak.
+	s := between(t, tag23Doc(t), "`IdentityReady` is `False` with a reason. Disable the initial admin of this Keycloak",
+		"The record is on the Secret")
 	head := s
 	if strings.Contains(tag23Doc(t), "Put its new password in the Secret `<name>-keycloak-initial-admin`") {
 		t.Errorf("the guide writes the Secret of the initial admin by hand again: %q", s)

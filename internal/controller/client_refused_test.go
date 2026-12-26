@@ -695,7 +695,8 @@ func TestAMarkOfAnotherKeycloakShowsNoOrder(t *testing.T) {
 func TestTheHintSaysNeverFromLiteral(t *testing.T) {
 	d := newD3(t)
 	d.initial = true
-	if why, _ := d.pass(); !strings.Contains(why, "its password from stdin (identity.md, A new bootstrap), never in --from-literal") {
+	// Before the name of the Secret (S1 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+	if why, _ := d.pass(); !strings.Contains(why, "its password from stdin and never in --from-literal, in the Secret") {
 		t.Errorf("why %q", why)
 	}
 }
@@ -719,8 +720,10 @@ func TestTheLongestRefusedReasonFitsTheCap(t *testing.T) {
 		if !strings.Contains(why, "stays refused") || !strings.Contains(why, want) {
 			t.Errorf("%s: %q", name, why)
 		}
-		if name == "external" && !strings.Contains(why, "unless it was revoked on purpose, restore the admin of the master realm") {
-			t.Errorf("external: no \"unless it was revoked on purpose\": %q", why)
+		// The doubt of a revocation stops first (MUST B and S6 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+		if name == "external" && !strings.Contains(why, "if it may be a revocation, or you cannot tell, keep it as it is, tell the "+
+			"owner and stop there; if not: restore the admin of the master realm") {
+			t.Errorf("external: no doubt of a revocation before the restore: %q", why)
 		}
 		if name == "managed" && !strings.HasSuffix(why, "ADR-0025)") || name == "external" &&
 			!strings.HasSuffix(why, "restore the admin of the master realm in the Secret "+dnsName253()+", its password from stdin (identity.md, "+

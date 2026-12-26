@@ -9,6 +9,7 @@ package controller
 // Adopted from reviewer B of lsn-security's round on 2d669478 (zz_revb26b_test.go), adapted to lsn-main's verdict on 2d669478: the
 // gate now opens the reasons of the Admin API, so their verbs are read after it (the spec asserts that the gate is the prefix and
 // cuts exactly it, R2 N6 of lsn-main's verdict on 8b26bd37), and its continuation holds the strip of step d.
+// Adapted again (lsn-main's verdict on 2cf66ab0 + 35f05141): the first refused pass reads the hint with the stdin clause first (S1).
 
 // Reviewer B (code, RBAC and failure modes) of the gate on 2d669478, second file. Fake data only (example.org, "fake" values).
 
@@ -45,11 +46,13 @@ func TestRevB26TheFirstRefusedPassGivesTheGateBeforeItsHint(t *testing.T) {
 	d.initial, d.own = true, true
 	d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
 	first, _ := d.pass()
-	if !strings.Contains(first, "give an admin of the master realm in the Secret dev-keycloak-bootstrap-admin") {
+	// Adapted (S1 of lsn-main's verdict on 2cf66ab0 + 35f05141): the stdin clause comes before the name of the Secret.
+	if !strings.Contains(first, "give an admin of the master realm, its password from stdin and never in --from-literal, in the "+
+		"Secret dev-keycloak-bootstrap-admin") {
 		t.Fatalf("setup: first refused pass %q", first)
 	}
 	gate := strings.Index(first, "step d); otherwise, after the strip of step d, ")
-	hint := strings.Index(first, "give an admin of the master realm in the Secret")
+	hint := strings.Index(first, "give an admin of the master realm,")
 	// What a person who follows the hint gets.
 	d.give()
 	why, note := d.pass()

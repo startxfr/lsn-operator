@@ -303,7 +303,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"never `kubectl apply` or `--save-config`, never the password in",
 		"Tokens already issued, which the operator reuses between passes, live until they expire.",
 		"Once the Secret is deleted, the stop holds only while every admin stays revoked.",
-		"stopping it stops every platform still on `v0.5` on that Keycloak: tell their owners first",
+		"while another platform may log in with it, or you cannot tell, get their owners' word before you touch it (it stops them too)",
 		"Never restore a Secret from before the move",
 		"an AlreadyExists is never a reason for an apply or an edit",
 		"Make it, the first time too, with the stdin form of **A refused client**",
@@ -350,7 +350,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		t.Fatal("no stop order or no rotation")
 	}
 	order := text[stop:]
-	admins := strings.Index(order, "first revoke every admin of the master realm that it can use")
+	admins := strings.Index(order, "then revoke every admin of the master realm that it can use") // S4 of lsn-main's verdict on 2cf66ab0 + 35f05141
 	secret := strings.Index(order, "then regenerate the secret of the client in Keycloak")
 	last := strings.Index(order, "delete the Secret only after that, if at all")
 	if admins < 0 || secret < admins || last < secret {
@@ -358,8 +358,11 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	}
 	// The whole stop sentence, so that a clause added inside it (", or deleting the Secret" after the regenerate) fails too
 	// (lsn-main's addendum 2 on eb2d6866).
-	const whole = "To stop the operator, in this order: first revoke every admin of the master realm that it can use (on an external " +
-		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs: any " +
+	// S4 and MUST A of lsn-main's verdict on 2cf66ab0 + 35f05141.
+	const whole = "To stop the operator, in this order: first rule out a platform of the same name on this Keycloak (**A refused client**); with one, or when you cannot tell, do not rotate or stop that way: tell the owners of both and stop; then revoke every admin of the master realm that it can use (on an external " +
+		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak, only when no other platform or " +
+		"person logs in with it; while one may, or you cannot tell, never touch that admin: tell the owner of that Keycloak, and " +
+		"delete this platform's Secret `<adminSecretRef>` instead (as above); on a Keycloak that it runs: any " +
 		"bootstrap-admin Secret (delete it, and disable or delete that admin in Keycloak), and the initial admin (disable it in " +
 		"any case: a retired one shows no note)); then regenerate the secret of the client in Keycloak (under a " +
 		"secret rotation policy, also invalidate the rotated secret: Console, Credentials, Invalidate, or " +

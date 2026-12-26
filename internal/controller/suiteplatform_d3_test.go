@@ -310,7 +310,9 @@ func TestAMissingInitialAdminSecretIsSaidAtEveryPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, note := d.pass(); !strings.Contains(note, "cannot check that the initial admin is disabled") {
+		// S3 of lsn-main's verdict on 2cf66ab0 + 35f05141: never write it by hand, the checks, a residual at every pass.
+		if _, note := d.pass(); !strings.Contains(note, "was not found: never write it by hand; check in the master realm that the "+
+			"initial admin is disabled") || !strings.Contains(note, "this note stays at every pass (a residual)") {
 			t.Errorf("note %q", note)
 		}
 	}
@@ -2228,8 +2230,11 @@ func TestARetireStuckPendingNeverTriesAnUnusedGivenAdmin(t *testing.T) {
 			// X13 and W34 of lsn-security's addendum 3 on 9caaabfb: the whole reason of a skipped given admin, in parentheses after
 			// the note of the unused given Secret.
 			!strings.Contains(note, "is gone (the admin of the Secret "+identity.InitialAdminSecretName("dev")+" is refused by Keycloak: "+
-				"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, disable that admin in Keycloak (with an admin that you made: "+
-				"identity.md, The console); the operator then records it as retired; or check by hand that the client "+
+				"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, disable the initial admin of this Keycloak: check in the master "+
+				"realm that it is that user (the Secret dev-keycloak-initial-admin names it, and whoever may write Secrets may change "+
+				"that name); if a person or another platform may use it, or you cannot tell, keep it and tell its owner; otherwise "+
+				"disable it (with an admin that you made: identity.md, The console), and the operator then records it as retired; or "+
+				"check by hand that the client "+
 				identity.LegacyOperatorClientID+" of the operator v0.5 is gone (identity.md, The client of v0.5 by hand))") {
 			t.Errorf("pass %d: logins %v, annotations %v, given %v, note %q", pass, d.logins, d.annotations(), d.given(), note)
 		}
@@ -2536,7 +2541,9 @@ func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 		}
 		why, _ := d.pass()
 		// RH1 of lsn-main's verdict on 5442041a: step d before every way out on a Keycloak that the operator runs.
-		if name == "invalid_request" && why != "On a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot "+
+		// The doubt of a revocation stops first (S6 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+		if name == "invalid_request" && why != "If it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop "+
+			"there; if not: on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot "+
 			"tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The "+
 			"step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, follow identity.md, A refused client: the lsn-operator-dev client gets a "+
 			"401 with the OAuth 2.0 code (invalid_request), which "+
@@ -2893,7 +2900,9 @@ func TestTheReasonWhenTheInitialAdminSecretIsGone(t *testing.T) {
 	}
 	d.give()
 	d.logins = nil
-	if _, note := d.pass(); !strings.Contains(note, "disable that admin in Keycloak (with an admin that you made") ||
+	// S3 of lsn-main's verdict on 2cf66ab0 + 35f05141: with its Secret gone, nothing names that admin: no disable, the checks and a residual.
+	if _, note := d.pass(); !strings.Contains(note, "was not found: never write it by hand") || strings.Contains(note, "disable the "+
+		"initial admin of this Keycloak") ||
 		!strings.Contains(note, "check by hand that the client "+identity.LegacyOperatorClientID) ||
 		strings.Contains(note, "an admin of the master realm is needed") || slices.Contains(d.logins, "boot-admin") {
 		t.Errorf("logins %v, note %q", d.logins, note)
@@ -2929,11 +2938,11 @@ func TestTheReasonOfARefusedClientHasOneWayOut(t *testing.T) {
 		"and tell the owners of both; on a Keycloak that the operator runs, that platform is another cluster's: its owner renames " +
 		"or removes theirs; never delete or re-create this SuitePlatform for it (that deletes its Keycloak and, with a managed " +
 		"database, its realms and users), and never another platform's. If you did not change the client or its secret, ask who " +
-		"did (it may be a stop); if it may be a revocation, or you cannot tell, keep it as it is and tell the owner. On a " +
+		"did (it may be a stop); if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a " +
 		"Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: " +
 		"do not delete the Secret " + secret + " and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, " +
 		"step d); otherwise, after the strip of step d, follow the way out. The way out: delete the Secret " + secret + " with an admin given in the Secret " +
-		"dev-keycloak-bootstrap-admin (its password from stdin) in the same step (the old secret stays valid in Keycloak until " +
+		"dev-keycloak-bootstrap-admin (its password from stdin, never in --from-literal) in the same step (the old secret stays valid in Keycloak until " +
 		"the realign); the operator makes a new random secret and realigns the client. For a bearer-only client, set bearerOnly=false first (if you did not make that change, ask who did: " +
 		"identity.md); under a secret rotation policy, exclude the client from it first. Never copy a secret between Keycloak " +
 		"and the Secret, in either direction, and never send a partial client to Keycloak (it deletes its service-account " +
@@ -3415,20 +3424,20 @@ func TestARefusedRecordedClientAsksToDeleteItsSecretFirst(t *testing.T) {
 	// On a Keycloak that the operator runs, step d comes before the delete order (H3 of lsn-main's verdict on 7fb78708, its ruling on
 	// bdba4502).
 	order := strings.Index(why, "the client lsn-operator-dev stays refused as gone or disabled, or half made: if you did not delete "+
-		"or disable it, ask who did; if it may be a revocation, or you cannot tell, keep it as it is and tell the owner; on a Keycloak that the operator runs, while another platform may log in with a tagged "+
+		"or disable it, ask who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak that the operator runs, while another platform may log in with a tagged "+
 		"lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the "+
 		"operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, delete it first, for a "+
-		"new random secret, with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin) (identity.md, A "+
+		"new random secret, with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin, never in --from-literal) (identity.md, A "+
 		"new bootstrap); ")
 	give := strings.Index(why, "give an admin of the master realm")
 	if order != 0 || give < order {
 		t.Errorf("second pass: why %q", why)
 	}
 	// The hint has its own gate (adminAsk, lsn-main's verdict on 2d669478; it replaces "after step d above").
-	if !strings.Contains(why, "is refused by Keycloak: "+"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot "+
+	if !strings.Contains(why, "is refused by Keycloak: "+"if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: "+"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot "+
 		"tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The "+
-		"step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, unless the admins were "+
-		"revoked on purpose, give an admin of the master realm") {
+		"step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, give an admin of the master realm, its "+
+		"password from stdin and never in --from-literal") {
 		t.Errorf("second pass: no gate before the hint: %q", why)
 	}
 	// The Secret deleted (a new random secret) and an admin given: the bootstrap writes the client, and the mark goes.
@@ -3752,7 +3761,9 @@ func TestAnUntaggedClientIsToBeRemovedNeverTagged(t *testing.T) {
 	}
 	d.give()
 	why, note := d.pass()
-	if !strings.Contains(why+note, "it is left alone: remove it (tagging it would make the operator take it over") ||
+	// S5 of lsn-main's verdict on 2cf66ab0 + 35f05141: ask who made it, keep it under the doubt.
+	if !strings.Contains(why+note, "it is left alone: ask who made it; if a person or another platform may use it, or you cannot tell, "+
+		"keep it and tell its owner (the platform waits); otherwise remove it (tagging it would make the operator take it over") ||
 		strings.Contains(why+note, "remove it or tag it") {
 		t.Errorf("why %q, note %q", why, note)
 	}

@@ -17,6 +17,10 @@ package controller
 // - TestRevA27NoAdminWorksHasOneRuleOnAManagedKeycloak (lsn-main's ruling on 2cf66ab0, agreed with lsn-security): its setup pinned
 //   the unscoped stop in both blocks. Step d keeps that setup; The console must hold the stop under the doubt of step d, and the spec
 //   fails if the unscoped stop is still there. The 4 conflict checks stay as given.
+// - lsn-main's verdict on 2cf66ab0 + 35f05141: RA27-2 reads the S2 sentence ("Disable the initial admin of this Keycloak: check in the master realm
+//   that it is that user ...") in the doc and in the note; RA27-3 reads "the way out: delete the Secret" case folded (after the doubt
+//   of a revocation, an external Keycloak gives it in lower case); RA27-6 reads the S3 wait ("give an admin that you made in the
+//   Secret ...") in place of "an admin of the master realm is needed".
 
 // Reviewer A (threat model of the text) of lsn-security's gate on 8b26bd37. Doc specs read identity.md and getting-started.md;
 // code-path specs show the mechanism behind a text. Fake data only (example.org, fake-* names).
@@ -99,8 +103,8 @@ func TestRevA27NoAdminWorksHasOneRuleOnAManagedKeycloak(t *testing.T) {
 // d: "the initial admin of `<name>-keycloak-initial-admin` disabled there"). Expected: FAILS on 8b26bd37.
 func TestRevA27ARefusedInitialAdminAtTheCheckOffersTheDisable(t *testing.T) {
 	doc := tag23Doc(t)
-	if !strings.Contains(doc, "Disable it in Keycloak (with an admin that you made: **The console**); the operator then records it as "+
-		"retired;") || strings.Contains(doc, "Put its new password in the Secret `<name>-keycloak-initial-admin`") {
+	if !strings.Contains(doc, "Disable the initial admin of this Keycloak: check in the master realm that it is that user") ||
+		strings.Contains(doc, "Put its new password in the Secret `<name>-keycloak-initial-admin`") {
 		t.Fatal("setup: identity.md no longer offers the disable, or offers the restore again")
 	}
 	d := newD3(t)
@@ -119,10 +123,11 @@ func TestRevA27ARefusedInitialAdminAtTheCheckOffersTheDisable(t *testing.T) {
 	d.initial, d.plain = true, true // its password was changed in Keycloak: a wrong password, the account enabled
 	d.give()                        // a given Secret that the operator did not use: the check tries the initial admin only
 	why, note := d.pass()
-	if why != "" || !strings.Contains(note, "disable that admin in Keycloak") || strings.Contains(note, "restore the initial") {
+	if why != "" || !strings.Contains(note, "disable the initial admin of this Keycloak") || strings.Contains(note, "restore the initial") {
 		t.Fatalf("setup: why %q, note %q", why, note)
 	}
-	if !strings.Contains(note, "disable it in Keycloak") && !strings.Contains(note, "disable that admin in Keycloak") {
+	if !strings.Contains(note, "disable it in Keycloak") && !strings.Contains(note, "disable that admin in Keycloak") &&
+		!strings.Contains(note, "disable the initial admin of this Keycloak") {
 		t.Errorf("the note of a changed initial admin never offers its disable (identity.md does); its other way keeps it enabled "+
 			"with a password changed in Keycloak only: %q", note)
 	}
@@ -142,7 +147,7 @@ func TestRevA27APlatformOfTheSameNameThatYouCannotRuleOutStops(t *testing.T) {
 	for name, external := range map[string]string{"managed": "", "external": "fake-admin-ref"} {
 		why := revb25UnauthorizedWhy(t, "dev", "lasuite-dev", external, "")
 		clause := between(t, why, "the way out moves the refusal to the other one", "If you did not change the client or its secret")
-		if !strings.Contains(why, "The way out: delete the Secret lasuite-dev/dev-keycloak-operator-client") {
+		if !strings.Contains(strings.ToLower(why), "the way out: delete the secret lasuite-dev/dev-keycloak-operator-client") {
 			t.Fatalf("setup %s: %q", name, why)
 		}
 		if !strings.Contains(clause, "or you cannot tell") && !strings.Contains(why, "rule out a platform of the same name") {
@@ -243,7 +248,7 @@ func TestRevA27TheWaitForTheInitialAdminAsksThroughTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(why, "an admin of the master realm is needed") {
+	if !strings.Contains(why, "give an admin that you made in the Secret") {
 		t.Fatalf("setup: %q", why)
 	}
 	if !strings.Contains(strings.ToLower(why), tag30Gate) {

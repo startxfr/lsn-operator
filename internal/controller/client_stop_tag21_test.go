@@ -355,7 +355,7 @@ func TestTheWaitOfAV05ClientHasItsParagraph(t *testing.T) {
 	for _, want := range []string{
 		"a stop (**To stop the operator**, below), always the first guess for `invalid_request`: nothing to do",
 		"never touch the `lsn-operator` of the new Keycloak, which may be another cluster's",
-		"a secret changed: ask who did first (it may be the stop of another cluster that shares this Keycloak). On a " +
+		"a secret changed: ask who did first (it may be the stop of another cluster that shares this Keycloak); if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a " +
 			"Keycloak that the operator runs, while another platform may log in with a tagged `lsn-operator` there, or you " +
 			"cannot tell, or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this " +
 			"Secret, and give the operator no admin (step d). Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), the way out",

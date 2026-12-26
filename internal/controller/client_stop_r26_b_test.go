@@ -9,6 +9,8 @@ package controller
 // Adopted from reviewer B of lsn-security's round on 2d669478 (zz_revb26_test.go), adapted to lsn-main's verdict on 2d669478: the
 // continuation by reason and the hint with its own gate (no "after step d above") in the cap spec, the note of a 404 whose check
 // fails in the table spec (the typed error of addendum 1), and gofmt.
+// Adapted again (lsn-main's verdict on 2cf66ab0 + 35f05141): a refusal in Keycloak's words, and unauthorized_client, open their gate
+// after the doubt of a revocation (S6); the refused order reads the doubt, the gate, then the stdin clause (MUST B, S1).
 
 // Reviewer B (code, RBAC and failure modes) of the gate on 2d669478. Fake data only (example.org, "fake" values).
 
@@ -152,8 +154,14 @@ func TestRevB26TheGateAndTheClauseOfTheMarkSurviveTheCapAtTheLongestNames(t *tes
 				cont = gateThenNoAnswer
 			}
 			gated := strings.HasPrefix(why, head+cont)
+			// Adapted (S6 of lsn-main's verdict on 2cf66ab0 + 35f05141): a refusal in Keycloak's words, and unauthorized_client, open their gate after the doubt
+			// of a revocation, in lower case.
+			const doubt = "if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: "
+			if cont != gateThenNoAnswer {
+				gated = strings.HasPrefix(why, strings.ToUpper(doubt[:1])+doubt[1:]+gate+cont)
+			}
 			if lname == "unauthorized_client" {
-				gated = strings.Contains(why, ". "+head+"follow the way out. The way out: delete the Secret "+secret+" ")
+				gated = strings.Contains(why, doubt+gate+"follow the way out. The way out: delete the Secret "+secret+" ")
 			}
 			if !gated || strings.HasSuffix(why, "…") || !strings.Contains(why, clause) {
 				t.Errorf("%s, mark %.8q: the gate, or the clause of the mark, is cut or missing: %.300q ... %q", lname, mark, why,
@@ -165,7 +173,8 @@ func TestRevB26TheGateAndTheClauseOfTheMarkSurviveTheCapAtTheLongestNames(t *tes
 		t.Logf("refused order, mark %.8q: %d of %d bytes", mark, len(why), maxConditionMessage)
 		g, del := strings.Index(why, gate), strings.Index(why, "delete it first")
 		// Adapted: the hint has its own gate (adminAsk), in place of "after step d above".
-		after := strings.Index(why, "is refused by Keycloak: "+gate+"unless the admins were revoked on purpose")
+		// Adapted (MUST B and S1 of lsn-main's verdict on 2cf66ab0 + 35f05141): the doubt of a revocation, the gate, then the stdin clause.
+		after := strings.Index(why, "is refused by Keycloak: "+"if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: "+gate+"give an admin of the master realm, its password from stdin")
 		if g < 0 || del < g || !strings.Contains(why, clause) || after < del || strings.HasSuffix(why, "…") {
 			t.Errorf("refused order, mark %.8q: gate %d, delete %d, after step d %d: %.300q ... %q", mark, g, del, after, why,
 				why[max(0, len(why)-200):])

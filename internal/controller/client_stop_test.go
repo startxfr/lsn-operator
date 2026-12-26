@@ -212,8 +212,9 @@ func TestAStopOfAPlatformStillOnV05CoversTheClientOfV05(t *testing.T) {
 	p := stopParagraph(t)
 	for _, want := range []string{
 		"`KUBERC=off command kubectl -n <namespace> get secret <name>-keycloak-operator-client --allow-missing-template-keys=true -o jsonpath='{.data.clientId}' | base64 -d | cat -vet; echo`",
-		"While `lsn-operator` exists, the stop covers it too",
-		"stopping it stops every platform still on `v0.5` on that Keycloak: tell their owners first",
+		// MUST A of lsn-main's verdict on 2cf66ab0 + 35f05141.
+		"While the Secret of this platform names `lsn-operator`, the stop covers it too",
+		"while another platform may log in with it, or you cannot tell, get their owners' word before you touch it (it stops them too)",
 		"Never restore a Secret from before the move",
 	} {
 		if !strings.Contains(p, want) {
@@ -463,11 +464,12 @@ func TestLegacyPendingHereNeedsAMarker(t *testing.T) {
 }
 
 // TestTheManagedHintSaysUnlessRevokedOnPurpose (lsn-security's mutant V6): the hint of a Keycloak that the operator runs starts with
-// "unless the admins were revoked on purpose".
+// "unless the admins were revoked on purpose"; since lsn-main's verdict on 2cf66ab0 + 35f05141, with the doubt of a revocation that stops.
 func TestTheManagedHintSaysUnlessRevokedOnPurpose(t *testing.T) {
-	// After the gate of step d (lsn-main's verdict on 2d669478).
+	// After the gate of step d (lsn-main's verdict on 2d669478); the doubt of a revocation stops first, and the stdin clause comes
+	// before the name of the Secret (MUST B, S1 and S6 of lsn-main's verdict on 2cf66ab0 + 35f05141).
 	if h := (bootstrapTarget{givenSecret: "dev-keycloak-bootstrap-admin", clientSecret: "lasuite-dev/dev-keycloak-operator-client"}).hint(); !strings.HasPrefix(h,
-		"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, unless the admins were revoked on purpose, give an admin of the master realm") {
+		"if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, give an admin of the master realm, its password from stdin and never in --from-literal, in the Secret dev-keycloak-bootstrap-admin") {
 		t.Errorf("hint %q", h)
 	}
 }

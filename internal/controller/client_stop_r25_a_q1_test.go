@@ -10,6 +10,8 @@ package controller
 // TestRevA25FollowingTheUnauthorizedWayOutRunsD3 adapted to the gate that RH1 adds, and the guide's sentence in
 // TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale adapted to RH2; notes preallocated (prealloc); the end anchor of
 // TestRevA25TheSwitchParagraphStripsBeforeAnAdminWorks follows S1 of lsn-main's verdict on 2d669478.
+// Adapted again (lsn-main's verdict on 2cf66ab0 + 35f05141): the setup of the stale logins reads the S2 sentence; RA25 on
+// unauthorized_client reads "the way out" case folded (S6).
 
 // Reviewer A (threat model of the text) of lsn-security's gate on 5442041a. Doc specs read identity.md; code-path specs show the
 // mechanism behind a text. Fake data only (example.org, fake-* names).
@@ -102,8 +104,10 @@ func TestRevA25AnInitialAdminChangedInKeycloakOnlyStaysStale(t *testing.T) {
 			// Adapted (RH2 of lsn-main's verdict on 5442041a): the answer now names the gate of step d.
 			// Adapted again (N1 of lsn-main's addendum 1 on 447957c4): the answer is the disable in Keycloak; the Secret of the
 			// initial admin is never written by hand.
-			if !strings.Contains(tag23Doc(t), "Disable it in Keycloak (with an admin that you made: **The console**); the operator "+
-				"then records it as retired; never delete the Secret `<name>-keycloak-initial-admin`, and never write it by hand") {
+			// Adapted again (S2 of lsn-main's verdict on 2cf66ab0 + 35f05141): the initial admin is checked in the master realm first.
+			if !strings.Contains(tag23Doc(t), "Disable the initial admin of this Keycloak: check in the master realm that it is that "+
+				"user") || !strings.Contains(tag23Doc(t), "and the operator then records it as retired; never delete the Secret "+
+				"`<name>-keycloak-initial-admin`, and never write it by hand") {
 				t.Error("setup: the guide no longer answers that note with the disable of the initial admin")
 			}
 			if tries < 6 {
@@ -190,7 +194,8 @@ func TestRevA25TheUnauthorizedWayOutOnAManagedKeycloakGivesTheGateFirst(t *testi
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			why := revA25UnauthorizedWhy(t, c.mark, c.external)
-			order := strings.Index(why, "The way out: delete the Secret")
+			// Adapted (S6 of lsn-main's verdict on 2cf66ab0 + 35f05141): after the doubt of a revocation, an external Keycloak reads "the way out" in lower case.
+			order := strings.Index(strings.ToLower(why), "the way out: delete the secret")
 			if !strings.Contains(why, "(unauthorized_client)") || order < 0 {
 				t.Fatalf("setup: %q", why)
 			}

@@ -12,7 +12,8 @@ package controller
 // "otherwise, after the strip of step d" is absent, the spec requires the binding external text ("strip nothing from
 // lsn-operator here ... tell its owner") and no "after the strip of step d" anywhere, in place of the setup failure. (3) In
 // TestRevA27TheUngatedWaitThenAGivenAdminRunsTheStep the wait now asks through the gate: the setup requires the gate (tag30Gate) in
-// place of no "step d"; the mechanism after a given admin is read as given.
+// place of no "step d"; the mechanism after a given admin is read as given. (4) S3 of lsn-main's verdict on 2cf66ab0 + 35f05141: the wait asks for
+// "an admin that you made in the Secret ..." in place of "an admin of the master realm is needed".
 
 // Reviewer A (threat model of the text) of lsn-security's gate on 8b26bd37, second file: the foreign note on an external Keycloak.
 // Fake data only (example.org, fake-* names).
@@ -73,7 +74,7 @@ func TestRevA27TheUngatedWaitThenAGivenAdminRunsTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	why, _ := d.pass()
-	if !strings.Contains(why, "an admin of the master realm is needed") || !strings.Contains(strings.ToLower(why), tag30Gate) {
+	if !strings.Contains(why, "give an admin that you made in the Secret") || !strings.Contains(strings.ToLower(why), tag30Gate) {
 		t.Fatalf("setup: %q", why)
 	}
 	d.give()

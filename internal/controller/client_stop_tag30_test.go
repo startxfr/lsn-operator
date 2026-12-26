@@ -27,12 +27,14 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
@@ -76,6 +78,10 @@ type tag30State struct {
 	switched       bool // a new bootstrap after a switch: the Secret is recorded for another Keycloak, which has no client here
 	initialRefused bool // the initial admin (user fake-admin) is refused, the given one works: mixed admins (adminFix)
 	shared         bool // another platform of the cluster names the same Admin URL: a shared Keycloak (finishGiven)
+	// The fields that bring a state into its branch (point 2 of addendum 1 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+	createRealm  bool // the client of the operator holds create-realm in master (a used given admin can go)
+	initialUser  bool // the master realm holds the user fake-admin (the retire of the initial admin finds it)
+	givenChanged bool // the given Secret changes during the pass: its delete gets a conflict (finishGiven)
 }
 
 var tag30States = map[string]tag30State{
@@ -101,9 +107,10 @@ var tag30States = map[string]tag30State{
 	"never bootstrapped":             {fresh: true, clientErr: invalidClient(), admins: true, adminErr: wrongPassword()},
 	// lsn-main's addendum 1 on 447957c4.
 	"a new bootstrap, no admin":          {switched: true, clientErr: invalidClient()},
-	"a new bootstrap, the admins":        {switched: true, clientErr: invalidClient(), admins: true},
-	"mixed admins":                       {clientErr: invalidClient(), admins: true, initialRefused: true},
-	"a used given admin":                 {admins: true, givenUsed: true},
+	"a new bootstrap, the admins":        {switched: true, clientErr: invalidClient(), admins: true, initialUser: true},
+	"mixed admins":                       {fresh: true, clientErr: invalidClient(), admins: true, givenRefused: true, initialUser: true},
+	"a used given admin":                 {admins: true, givenUsed: true, createRealm: true, initialUser: true},
+	"a given Secret that changes":        {admins: true, givenUsed: true, createRealm: true, initialUser: true, givenChanged: true},
 	"a shared Keycloak":                  {admins: true, shared: true},
 	"a working client, no admin Secret":  {},
 	"a working client, a disabled admin": {admins: true, adminErr: disabledAccount()},
@@ -189,9 +196,9 @@ func tag30PassAll(t *testing.T, external bool, mark string, st tag30State) (stri
 			t.Fatal(err)
 		}
 	}
+	tag30Extras(f, st, clientID)
 	rec := events.NewFakeRecorder(64)
-	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(), Scheme: scheme,
-		Recorder: rec}
+	r := &SuitePlatformReconciler{Client: tag30Client(scheme, objs, st, target.givenSecret), Scheme: scheme, Recorder: rec}
 	always := func() bool { return true }
 	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
 		var a keycloak.Admin = f
@@ -707,7 +714,7 @@ func TestTheTag30CodeTexts(t *testing.T) {
 	for _, want := range []string{
 		"First rule out a platform of the same name on this Keycloak: with one, or when you cannot tell, the way out moves " +
 			"the refusal to the other one: stop, and tell the owners of both;",
-		"(it may be a stop); if it may be a revocation, or you cannot tell, keep it as it is and tell the owner. On a Keycloak that the operator runs, while another platform may log in with a " +
+		"(it may be a stop); if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak that the operator runs, while another platform may log in with a " +
 			"tagged lsn-operator " +
 			"here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no " +
 			"admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, follow the way out. The way out: delete " +
@@ -736,7 +743,12 @@ func TestTheTag30CodeTexts(t *testing.T) {
 			"else answers: check Keycloak and what stands in front of it: the Admin API does not answer:"},
 	} {
 		why, _ := tag30Pass(t, false, "", c.st)
-		if !strings.HasPrefix(why, "On a Keycloak") || !strings.Contains(why, c.want) {
+		// A refusal in Keycloak's words opens with the doubt of a revocation, then the gate (S6 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+		head := "On a Keycloak"
+		if strings.Contains(c.want, "A refused client") {
+			head = "If it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak"
+		}
+		if !strings.HasPrefix(why, head) || !strings.Contains(why, c.want) {
 			t.Errorf("%s: %q", name, why)
 		}
 	}
@@ -831,14 +843,13 @@ func TestANewcomerCountsTheRolesNotTakenOver(t *testing.T) {
 func TestTheTag30DocSentences(t *testing.T) {
 	text := tag23Doc(t)
 	// The nodes (lsn-main's addendum 1 on 447957c4): step d and The console.
-	const s3 = "Stopping every node stops Keycloak for every platform that uses it: tell their owners first; on a Keycloak that the " +
+	const s3 = "Stopping every node stops Keycloak for every platform that uses it: get their owners' word first; on a Keycloak that the " +
 		"operator runs, the operator keeps at least 1 instance, so this guide has no supported step to stop every node there: that " +
 		"route is a residual for v0.12."
 	const tail = "the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the " +
 		"operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give " +
-		"the operator no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, it acts there too, within " +
-		"minutes, with the admin of `adminSecretRef`: to prevent it, stop the operator first (**To stop the operator**), then tell " +
-		"the owner of that Keycloak (**Shared Keycloaks**, above)."
+		"the operator no admin now (step d of **The step of `v0.5` on a former Keycloak**); " +
+		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form of **A refused client**; then tell the owner of that Keycloak, who decides (**Shared Keycloaks**, above)."
 	for want, n := range map[string]int{s3: 2, tail: 2} {
 		if got := strings.Count(text, want); got != n {
 			t.Errorf("%d times, want %d: %q", got, n, want)
@@ -928,15 +939,17 @@ func TestTheTag31DocSentences(t *testing.T) {
 		// N1: the Secret of the initial admin is never written by hand.
 		"Put its new password in the Secret `<name>-keycloak-initial-admin`": 0,
 		"never write it by hand: it is the Keycloak operator's.":             1,
-		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, stop the operator " +
-			"first (**To stop the operator**), then tell the owner of that Keycloak.": 1,
+		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form of **A refused client**; then tell the owner of that Keycloak, who decides.": 1,
 		"Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through " +
 			"`secretKeyRef`, never on a command line.": 2,
 		// The gate in the paragraphs of invalid_request and of a bearer-only client.
 		"After a revocation: " + gate + "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out": 1,
 		// The bearer-only paragraph: the gate before both branches (SHOULD 7 of lsn-main's verdict on 8b26bd37).
-		"or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the operator no " +
-			"admin (step d), set `bearerOnly=false` only. Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), after a revocation, first the way out": 1,
+		"or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the " +
+			"operator no admin (step d); if you did not make it bearer-only, ask who did: if it may be a revocation, or you " +
+			"cannot tell, keep it bearer-only and tell the owner; otherwise set `bearerOnly=false` only. Otherwise, after the " +
+			"strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), after a " +
+			"revocation, first the way out": 1,
 		// RA26-4 in the doc gates.
 		// The strip names its scope at every doc gate (the MUST of lsn-main's verdict on 8b26bd37).
 		"Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped),": 5,
@@ -956,9 +969,11 @@ func TestTheTag31DocSentences(t *testing.T) {
 	}
 	for _, want := range []string{
 		"If the check after that `404` fails, the note still says that the roles were copied, and the mark and the admins stay.",
-		"Disable it in Keycloak (with an admin that you made: **The console**); the operator then records it as retired; " +
-			"never delete the Secret `<name>-keycloak-initial-admin`, and never write it by hand: it is the Keycloak " +
-			"operator's.",
+		"Disable the initial admin of this Keycloak: check in the master realm that it is that user (the Secret " +
+			"`<name>-keycloak-initial-admin` names it, and whoever may write Secrets may change that name); if a person or " +
+			"another platform may use it, or you cannot tell, keep it and tell its owner; otherwise disable it (with an admin " +
+			"that you made: **The console**), and the operator then records it as retired; never delete the Secret " +
+			"`<name>-keycloak-initial-admin`, and never write it by hand: it is the Keycloak operator's.",
 		"Then do not rotate; to cut a secret that may have leaked, regenerate it in Keycloak and keep this Secret (**To stop the " +
 			"operator**).",
 	} {
@@ -1052,9 +1067,8 @@ func TestTheForeignNoteNamesItsScope(t *testing.T) {
 func TestTheFailureNotesSayTheNextPassOnce(t *testing.T) {
 	const next = "; the next pass runs the step again on any lsn-operator that v0.5 tagged, with the admins that the operator " +
 		"holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the " +
-		"operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, it acts there " +
-		"too, within minutes, with the admin of adminSecretRef: to prevent it, stop the operator first (identity.md, To stop the " +
-		"operator), then tell the owner of that Keycloak"
+		"operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, " +
+		"it acts there too, within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form (identity.md, A refused client); then tell the owner of that Keycloak, who decides"
 	if legacyNextPass != next {
 		t.Errorf("legacyNextPass:\n got %q\nwant %q", legacyNextPass, next)
 	}
@@ -1079,4 +1093,31 @@ func TestTheFailureNotesSayTheNextPassOnce(t *testing.T) {
 			t.Errorf("%s: the next pass said %d times, or not at the end: %q", name, strings.Count(note, next), note)
 		}
 	}
+}
+
+// tag30Extras adds to the fake Keycloak what a state needs to reach its branch: create-realm for the client of the operator, the user
+// of the initial admin (point 2 of addendum 1 of lsn-main's verdict on 2cf66ab0 + 35f05141).
+func tag30Extras(f *keycloak.Fake, st tag30State, clientID string) {
+	if st.createRealm && f.ClientByClientID(keycloak.MasterRealm, clientID) != nil {
+		grantRoles(f, clientID)
+	}
+	if st.initialUser {
+		f.AddUser(keycloak.MasterRealm, "fake-admin")
+	}
+}
+
+// tag30Client is the client of the reconciler of a state: with givenChanged, the delete of the given Secret gets a conflict, as when
+// that Secret changed during the pass (finishGiven).
+func tag30Client(scheme *runtime.Scheme, objs []client.Object, st tag30State, given string) client.Client {
+	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...)
+	if st.givenChanged && given != "" {
+		b = b.WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object,
+			opts ...client.DeleteOption) error {
+			if obj.GetName() == given {
+				return apierrors.NewConflict(corev1.Resource("secrets"), given, errors.New("fake: changed during the pass"))
+			}
+			return c.Delete(ctx, obj, opts...)
+		}})
+	}
+	return b.Build()
 }
