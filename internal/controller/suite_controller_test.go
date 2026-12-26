@@ -321,10 +321,8 @@ var _ = Describe("Suite controller", func() {
 		noApps.Spec.Apps = lasuitev1alpha1.SuiteApps{}
 		Expect(k8sClient.Update(ctx, noApps)).To(Succeed())
 		s := reconcileSuite("ctl-wait")
-		// Before the first pass of the platform its namespace has no label of it yet: the Suite stops there, Degraded, and says so
-		// (P1b: an empty label stops a Suite; it was Progressing with PlatformNotReady before).
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceRefused)
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceRefused)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotReady)
 
 		reconcilePlatform("ctl-later")
 		s = reconcileSuite("ctl-wait")

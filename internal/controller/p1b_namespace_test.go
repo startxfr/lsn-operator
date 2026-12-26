@@ -52,13 +52,16 @@ type p1bCase struct {
 	missing  bool  // the namespace does not exist
 	readErr  error // the read of the namespace fails with this
 	conflict bool  // the platform reports NamespaceConflict (the second trigger)
+	refused  bool  // the platform is Degraded with NamespaceRefused: it cannot label its namespace
+	waits    bool  // the stop is a wait, reported as Progressing (no label yet, the platform not Degraded)
 }
 
 // p1bStops are the cases where the Suite stops, in a fixed order; p1bOwn is the positive control.
 var p1bStops = []p1bCase{
 	{name: "another platform's label, NamespaceConflict on the platform", label: "fake-owner", labelled: true, conflict: true},
 	{name: "another platform's label, no condition yet", label: "fake-owner", labelled: true},
-	{name: "no label", labelled: false},
+	{name: "no label", labelled: false, waits: true},
+	{name: "no label, the platform Degraded (it cannot label)", labelled: false, refused: true},
 	{name: "an empty label", label: "", labelled: true},
 	{name: "the namespace does not exist", missing: true},
 	{name: "the read of the namespace is forbidden", label: "fake-taker", labelled: true,
@@ -68,6 +71,24 @@ var p1bStops = []p1bCase{
 }
 
 var p1bOwn = p1bCase{name: "its own label (positive control)", label: "fake-taker", labelled: true}
+
+// p1bWant is the condition that a stop of case c sets True: Progressing for a wait (no label yet, the platform not Degraded, with
+// reason PlatformNotReady), Degraded for every other stop (lsn-main's ruling on the empty label, with lsn-security's conditions).
+func p1bWant(c p1bCase) string {
+	if c.waits {
+		return lasuitev1alpha1.ConditionProgressing
+	}
+	return lasuitev1alpha1.ConditionDegraded
+}
+
+// p1bStateOf is the condition p1bWant(c) of s, nil when the reason does not match a wait.
+func p1bStateOf(s *lasuitev1alpha1.Suite, c p1bCase) *metav1.Condition {
+	d := meta.FindStatusCondition(s.Status.Conditions, p1bWant(c))
+	if d != nil && c.waits && (d.Reason != lasuitev1alpha1.ReasonPlatformNotReady || !strings.Contains(d.Message, "never label it by hand")) {
+		return nil
+	}
+	return d
+}
 
 // p1bWorld is a fake client with a conflicting platform fake-taker, its taken namespace, the owner's Secret there, and a Suite of
 // fake-taker in the team namespace fake-team; touches lists every read, list or write of an object in the taken namespace.
@@ -100,10 +121,14 @@ func newP1bWorld(t *testing.T, c p1bCase, deleting bool) *p1bWorld {
 	w.sp.Status.DetectedPlatform = lasuitev1alpha1.PlatformKubernetes
 	off := false
 	w.sp.Spec.Network.Policies.Enabled = &off
-	if c.conflict {
+	switch {
+	case c.conflict:
 		setState(&w.sp.Status.Conditions, 1, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
 			"namespace "+p1bTaken+" belongs to SuitePlatform fake-owner")
-	} else {
+	case c.refused:
+		setState(&w.sp.Status.Conditions, 1, stateDegraded, lasuitev1alpha1.ReasonNamespaceRefused,
+			"fake: the operator may not write in namespace "+p1bTaken)
+	default:
 		setState(&w.sp.Status.Conditions, 1, stateAvailable, lasuitev1alpha1.ReasonReconciled, "fake: available")
 	}
 	objs := []client.Object{w.sp}
@@ -262,9 +287,8 @@ func TestP1bTheSuiteOfAConflictingPlatformStopsBeforeAnyStep(t *testing.T) {
 			if len(w.touches) > 0 || len(sent) > 0 || len(copied) > 0 {
 				t.Errorf("touched %v, sent %v, copied %v", w.touches, sent, copied)
 			}
-			d := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
-			if d == nil || d.Status != metav1.ConditionTrue || !strings.Contains(d.Message, p1bTaken) {
-				t.Errorf("no Degraded condition that names the namespace: %+v", got.Status.Conditions)
+			if d := p1bStateOf(got, c); d == nil || d.Status != metav1.ConditionTrue || !strings.Contains(d.Message, p1bTaken) {
+				t.Errorf("no %s condition that names the namespace: %+v", p1bWant(c), got.Status.Conditions)
 			}
 			if controllerutil.ContainsFinalizer(got, lasuitev1alpha1.Finalizer) {
 				t.Errorf("a Suite that never passed the check got the finalizer")
@@ -310,9 +334,8 @@ func TestP1bTheDeleteOfASuiteOfAConflictingPlatformHolds(t *testing.T) {
 			if !held {
 				t.Errorf("no Warning PlatformCleanupHeld that names the namespace")
 			}
-			d := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
-			if d == nil || d.Status != metav1.ConditionTrue || !strings.Contains(d.Message, "finalizer stays") {
-				t.Errorf("no Degraded condition that says what is left: %+v", got.Status.Conditions)
+			if d := p1bStateOf(got, c); d == nil || d.Status != metav1.ConditionTrue || !strings.Contains(d.Message, "finalizer stays") {
+				t.Errorf("no %s condition that says what is left: %+v", p1bWant(c), got.Status.Conditions)
 			}
 		})
 	}

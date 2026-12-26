@@ -326,7 +326,7 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 	// The live label decides, not the copy that was read or patched (P1b): no identity, egress or provider work goes on in a
 	// namespace whose label does not name this platform now.
 	if reason, why := platformNamespaceVerdict(ctx, r.reader(), name, sp.Name, rolePlatform); why != "" {
-		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, reason, why)
+		setState(&sp.Status.Conditions, sp.Generation, namespaceStopState(sp, reason), reason, why)
 		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, true, nil
 	}
 

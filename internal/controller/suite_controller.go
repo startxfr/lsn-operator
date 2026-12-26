@@ -252,7 +252,7 @@ func (r *SuiteReconciler) platformNamespaceHoldsDelete(ctx context.Context, s *l
 		"realm in Keycloak, its OpenSearch user) and its infrastructure stay as they are until namespace " + sp.Spec.Namespace +
 		" carries the label of SuitePlatform " + sp.Name + " again; the cluster admin decides"
 	r.warn(s, "PlatformCleanupHeld", "%s", msg)
-	setState(&s.Status.Conditions, s.Generation, stateDegraded, reason, msg)
+	setState(&s.Status.Conditions, s.Generation, namespaceStopState(sp, reason), reason, msg)
 	return true, r.writeStatus(ctx, s, before)
 }
 
@@ -262,7 +262,11 @@ func (r *SuiteReconciler) platformNamespaceHoldsDelete(ctx context.Context, s *l
 // before the hosts (guardrails), so a namespace that the platform refuses gets no write.
 func (r *SuiteReconciler) refusedByGuardrails(ctx context.Context, s *lasuitev1alpha1.Suite, named *lasuitev1alpha1.SuitePlatform,
 	refusal *access.Refusal, statusBefore *lasuitev1alpha1.SuiteStatus) (ctrl.Result, error) {
-	setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
+	st := stateDegraded
+	if named != nil {
+		st = namespaceStopState(named, refusal.Reason) // a namespace that its platform has not labelled yet: a wait (P1b)
+	}
+	setState(&s.Status.Conditions, s.Generation, st, refusal.Reason, refusal.Message)
 	s.Status.ObservedGeneration = s.Generation
 	var deleteErr error
 	if refusal.Reason == lasuitev1alpha1.ReasonDomainNotAllowed && named != nil && named.DeletionTimestamp.IsZero() {
