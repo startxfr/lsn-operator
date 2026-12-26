@@ -163,11 +163,26 @@ func sharedOpenSearchReady(ctx context.Context, platformName string, r *SuiteRec
 }
 
 // createPlatform makes the namespace of a SuitePlatform, as its cluster admin does (the operator does not create it,
-// ADR-0028), then the platform. A namespace that exists is left as it is.
+// ADR-0028), then the platform. The namespace carries the label of the platform, as the first pass of the platform leaves it: a
+// Suite reads that label live before any step (P1b). A namespace that exists gets that label only when it has none; the label of
+// another platform is left as it is.
 func createPlatform(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) {
 	GinkgoHelper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace}}
-	if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace,
+		Labels: map[string]string{lasuitev1alpha1.LabelPlatform: sp.Name}}}
+	switch err := k8sClient.Create(ctx, ns); {
+	case apierrors.IsAlreadyExists(err):
+		current := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: sp.Spec.Namespace}, current)).To(Succeed())
+		if _, labelled := current.Labels[lasuitev1alpha1.LabelPlatform]; !labelled {
+			patch := client.MergeFrom(current.DeepCopy())
+			if current.Labels == nil {
+				current.Labels = map[string]string{}
+			}
+			current.Labels[lasuitev1alpha1.LabelPlatform] = sp.Name
+			Expect(k8sClient.Patch(ctx, current, patch)).To(Succeed())
+		}
+	case err != nil:
 		Fail("cannot create the namespace of the platform: " + err.Error())
 	}
 	Expect(k8sClient.Create(ctx, sp)).To(Succeed())

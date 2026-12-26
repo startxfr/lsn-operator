@@ -232,6 +232,30 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return result, errors.Join(stepErr, leftErr)
 }
 
+// platformNamespaceHoldsDelete holds the delete of a Suite whose platform namespace fails platformNamespaceStop: nothing on the
+// platform side (the identity, the OpenSearch user, the infrastructure) is cleaned up, the finalizer stays, and a Degraded condition
+// and a Warning event name what is left for the owner of that namespace. A platform that does not exist reads no namespace.
+func (r *SuiteReconciler) platformNamespaceHoldsDelete(ctx context.Context, s *lasuitev1alpha1.Suite,
+	before *lasuitev1alpha1.SuiteStatus) (bool, error) {
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	switch err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); {
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case err != nil:
+		return true, err
+	}
+	reason, why := platformNamespaceStop(ctx, r.reader(), sp)
+	if why == "" {
+		return false, nil
+	}
+	msg := why + "; the deletion of this Suite waits and its finalizer stays: what it made on the platform side (its clients and " +
+		"realm in Keycloak, its OpenSearch user) and its infrastructure stay as they are until namespace " + sp.Spec.Namespace +
+		" carries the label of SuitePlatform " + sp.Name + " again; the cluster admin decides"
+	r.warn(s, "PlatformCleanupHeld", "%s", msg)
+	setState(&s.Status.Conditions, s.Generation, stateDegraded, reason, msg)
+	return true, r.writeStatus(ctx, s, before)
+}
+
 // refusedByGuardrails ends the pass of a Suite that its guardrails refuse: Degraded with the refusal, nothing applied. A host
 // that is refused stops the Suite, not the removal of the apps that it disables: an app disabled after a flaw goes at once.
 // deleteDisabledApps reads no host and deletes only the resources that this Suite controls (its UID). The namespace was checked
@@ -278,6 +302,15 @@ func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace strin
 // the Keycloak clients, the URLs that the apps get). The apps of a refused Suite wait too (suiteHostsRefusal).
 func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (*access.Refusal, error) {
+	// The namespace of the platform before anything else: no step of the Suite reads or writes there (its credentials, its Keycloak
+	// client, its OpenSearch) unless its live label names this platform (P1b). The refusal ends the pass with Degraded, and what the
+	// Suite deployed stays as it is: refusedByGuardrails deletes the disabled apps and revokes the left realms only for a refused
+	// domain, never for this reason.
+	if sp != nil {
+		if reason, why := platformNamespaceStop(ctx, r.reader(), sp); why != "" {
+			return &access.Refusal{Reason: reason, Message: why}, nil
+		}
+	}
 	guarded := r.Access != nil && sp != nil
 	if guarded {
 		// The namespace first: a refusal of the hosts lets the Suite delete the apps it disables, which needs a namespace that the
@@ -393,6 +426,11 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	// OpenSearch user, is touched for the new one (S4 of lsn-main's review of a979a23f).
 	if live, err := r.liveSuite(ctx, s); live == nil {
 		return ctrl.Result{}, err
+	}
+	// No platform-side cleanup in a namespace that is not the platform's (P1b): the finalizer stays, and the Suite says what is left
+	// at every pass until the label is right.
+	if stop, err := r.platformNamespaceHoldsDelete(ctx, s, before); stop || err != nil {
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, err
 	}
 	goingSince, err := r.namespaceGoingSince(ctx, s.Namespace)
 	if err != nil {

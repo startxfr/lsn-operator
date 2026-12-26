@@ -50,7 +50,9 @@ func TestCNPGClusterRefNamespaceIsChecked(t *testing.T) {
 		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{}
 		sp.Spec.Identity.Keycloak.Database.CNPGClusterRef = &lasuitev1alpha1.CNPGClusterReference{Name: "pg", Namespace: tc.namespace}
 		writes := 0
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).WithInterceptorFuncs(interceptor.Funcs{
+		// The namespace of the cluster exists, with no platform label, as a customer's does (P1b reads it live).
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp,
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace}}).WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
 				writes++
 				return nil

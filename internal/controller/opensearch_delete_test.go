@@ -152,7 +152,7 @@ func TestDeleteOfASuiteThatIsNotEnrolled(t *testing.T) {
 		}
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: labels}}
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "platform-ns", Name: name, Labels: infra.Labels("s")}}
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns, secret).Build()
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns, secret, p1bOwnNamespace(sp)).Build()
 		recorder := events.NewFakeRecorder(10)
 		r := &SuiteReconciler{Client: c, Recorder: recorder, Access: &access.Checker{Reader: c, OperatorNamespace: "ops",
 			ServiceAccount: "sa", TTL: time.Minute, Review: func(context.Context, string) (bool, error) { return true, nil }}}
@@ -209,7 +209,7 @@ func TestDeletingATeamNamespaceDoesNotHoldTheSuite(t *testing.T) {
 			ns.DeletionTimestamp, ns.Finalizers = &now, []string{"kubernetes"}
 		}
 		forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "x", errors.New("no right"))
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite.DeepCopy(), ns).WithInterceptorFuncs(interceptor.Funcs{
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite.DeepCopy(), ns, p1bOwnNamespace(sp)).WithInterceptorFuncs(interceptor.Funcs{
 			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, p client.Patch, o ...client.PatchOption) error {
 				if _, isSuite := obj.(*lasuitev1alpha1.Suite); isSuite {
 					return cl.Patch(ctx, obj, p, o...)
@@ -294,7 +294,7 @@ func TestAGoingNamespaceStillCleansThePlatformSide(t *testing.T) {
 			ns.DeletionTimestamp, ns.Finalizers = &now, []string{"kubernetes"}
 		}
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "platform-ns", Name: name, Labels: infra.Labels("s")}}
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns, secret).Build()
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns, secret, p1bOwnNamespace(sp)).Build()
 		r := &SuiteReconciler{Client: c, Recorder: events.NewFakeRecorder(10), Access: &access.Checker{Reader: c,
 			OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute,
 			Review: func(context.Context, string) (bool, error) { return false, nil }}}
