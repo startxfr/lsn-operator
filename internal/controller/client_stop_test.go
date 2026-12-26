@@ -296,10 +296,11 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				"retires no admin until the mark goes; whoever may write the Secret may write that mark: never take the "+
 				"former Keycloak from it. What a former Keycloak holds is a residual for its owner: nothing through a "+
 				"former URL. On this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; on a "+
-				"Keycloak that the operator runs, first rule out another platform that may log in with a tagged lsn-operator "+
-				"here, or give the operator no admin and keep the mark; then give lsn-operator-<platform> a new secret by the "+
-				"delete of the Secret of the client of the operator, which drops the mark, never while it names "+
-				"lsn-operator; then the client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)") {
+				"Keycloak that the operator runs, if another platform may log in with a tagged lsn-operator here, or you "+
+				"cannot tell, give the operator no admin, keep the mark, tell the owners and stop there (step d); otherwise give "+
+				"lsn-operator-<platform> a new secret by the delete of the Secret of the client of the operator, which drops the "+
+				"mark, never while it names lsn-operator; then the client lsn-operator of v0.5 here (identity.md, The client of "+
+				"v0.5 by hand)") {
 				t.Errorf("%s pass %d: no note: %q", c.kind, i, note)
 			}
 			if strings.Contains(note, "old.example.org") || strings.Contains(note, "fake@") {
@@ -333,7 +334,8 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 // TestTheSharedLegacyNoteKeepsItsGuard (lsn-main's verdict on ff94f655, mutant MU1): the note of a shared Keycloak points to the
 // canonical hand step and keeps the client of v0.5 until no other platform of this Keycloak uses it.
 func TestTheSharedLegacyNoteKeepsItsGuard(t *testing.T) {
-	for _, want := range []string{"check by hand that it is gone once no other platform of this Keycloak still uses it",
+	for _, want := range []string{"check by hand that it is gone (identity.md, The client of v0.5 by hand), then delete the client " +
+		"lsn-operator only once no other platform of this Keycloak, of any cluster, may still log in with it",
 		"(identity.md, The client of v0.5 by hand)"} {
 		if !strings.Contains(sharedLegacyNote, want) {
 			t.Errorf("no %q in %q", want, sharedLegacyNote)

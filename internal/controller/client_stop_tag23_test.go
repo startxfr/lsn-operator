@@ -59,8 +59,8 @@ func TestEverySecretCommandTurnsTheKubercOff(t *testing.T) {
 	}
 	// The real count, on purpose: a command on a Secret that loses its prefix changes it (X9), and any new command on a Secret in
 	// identity.md must update this count, so that its prefix is checked by a person too.
-	if n != 17 {
-		t.Errorf("%d commands on a Secret, want 17: update this count with the doc", n)
+	if n != 18 {
+		t.Errorf("%d commands on a Secret, want 18: update this count with the doc", n)
 	}
 }
 

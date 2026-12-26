@@ -279,7 +279,7 @@ func TestTheAnnotationCheckPrintsNoPassword(t *testing.T) {
 func TestThePointerTextsKeepTheirGuards(t *testing.T) {
 	ctx := context.Background()
 	const step = "The client of v0.5 by hand"
-	const guard = "once no other platform of this Keycloak still uses it"
+	const guard = "only once no other platform of this Keycloak, of any cluster, may still log in with it" // S3 of lsn-main's verdict on 5442041a
 	for name, s := range map[string]string{
 		"rolesWhy, own roles":  rolesWhy(ctx, "lsn-operator-dev", &ownTooManyRoles{own: "lsn-operator-dev", count: 9000}),
 		"rolesWhy, v0.5 roles": rolesWhy(ctx, "lsn-operator-dev", fmt.Errorf("read the role mappings: %w", keycloak.ErrTooManyRoles)),

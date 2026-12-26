@@ -892,7 +892,8 @@ func TestTheHandGrantsKeepTheirGuards(t *testing.T) {
 	texts := []string{legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"), creds),
 		text[start : start+end]}
 	for _, s := range texts {
-		for _, guard := range []string{"impersonation", "master-realm", "no other platform of this Keycloak still uses it"} {
+		// S3 of lsn-main's verdict on 5442041a: of any cluster, and keep it in doubt.
+		for _, guard := range []string{"impersonation", "master-realm", "only once no other platform of this Keycloak, of any cluster, may still log in with it"} {
 			if !strings.Contains(s, guard) {
 				t.Errorf("no guard %q: %q", guard, s)
 			}
@@ -1084,7 +1085,8 @@ func TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause(t *testing.T) {
 func TestTheExternalV05ClauseKeepsItsGrantBounds(t *testing.T) {
 	const clause = "; the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check " +
 		"by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by " +
-		"hand (never impersonation, never a role of master-realm), and delete it once no other platform of this Keycloak still uses it"
+		"hand (never impersonation, never a role of master-realm); then delete the client lsn-operator only once no other platform " +
+		"of this Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, and tell the owners"
 	for name, c := range map[string]passCase{
 		"order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: "url:https://kc.example.org"},
 		"C6":    {clientErr: unauthorizedClient(), adminThere: true},

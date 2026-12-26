@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer B of lsn-security's round on 7fb78708 (zz_revb24_gw_test.go), with TestRevB24ADeleteAnsweredWith504FailsClosed (a residual, the operator cannot tell) and TestRevB24APlainMoveSaysTheStepInItsEventOnly (N4: the doc says so) adapted.
+// Adopted from reviewer B of lsn-security's round on 7fb78708 (zz_revb24_gw_test.go), with TestRevB24ADeleteAnsweredWith504FailsClosed (a residual, the operator cannot tell; its note since lsn-main's NIT on 5442041a) and TestRevB24APlainMoveSaysTheStepInItsEventOnly (N4: the doc says so) adapted.
 
 // Reviewer B of the gate on 7fb78708, Q5: a delete of lsn-operator that takes effect while its answer is a 504 of a gateway. Fake data
 // only.
@@ -43,8 +43,9 @@ func (a revb24DeleteThen504) DeleteClient(ctx context.Context, realm, id string)
 // deleted is false: pass 1 says "not deleted yet"; pass 2 finds it gone and says nothing. Neither an event nor a note ever says that
 // the roles were copied or the client deleted. Expected: FAIL on 7fb78708 (NIT, the operator cannot tell; the mark and the admins are
 // kept in pass 1, so it fails closed).
-// Adapted: a residual (the operator cannot tell its own delete from another writer's behind a 504): pass 1 fails closed, and no event
-// claims a delete; what pass 1 and 2 say is logged.
+// Adapted: a residual, accepted by lsn-main on 5442041a (the operator cannot tell its own delete from another writer's behind a 504):
+// pass 1 fails closed (the mark and the admins stay), no event claims a delete, and its note says that the delete got no verdict and
+// may have taken effect.
 func TestRevB24ADeleteAnsweredWith504FailsClosed(t *testing.T) {
 	d := revb23StepSetup(t)
 	inner := d.r.NewKeycloakAdmin
@@ -68,8 +69,9 @@ func TestRevB24ADeleteAnsweredWith504FailsClosed(t *testing.T) {
 	_, note2 := d.pass()
 	e, o := revb24Drain(rec)
 	t.Logf("pass 1 note %.300q; pass 2 note %.200q; events %d/%d", note1, note2, e, o)
-	if e+o != 0 || !strings.Contains(note1, "is not deleted yet") || note2 != "" {
-		t.Errorf("a 504 at the delete: events %d/%d; pass 1 %q; pass 2 %q", e, o, note1, note2)
+	if e+o != 0 || !strings.Contains(note1, "the delete of the client lsn-operator of the operator v0.5 got no verdict: it may have "+
+		"taken effect; the mark stays, so the operator keeps the admins of the master realm that it holds") {
+		t.Errorf("a 504 at the delete: events %d/%d; pass 1 %q", e, o, note1)
 	}
 }
 

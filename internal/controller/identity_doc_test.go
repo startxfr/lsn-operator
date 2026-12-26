@@ -134,7 +134,7 @@ func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
 		"and whose roles the client `lsn-operator` holds (its role mapping",
 		"never the realms of another platform or cluster that `lsn-operator` also holds",
 		"gets, after you tell its owner, only the `<realm>-realm` of the realms that the records of its Suites name",
-		"Then delete the client `lsn-operator`, once no other platform of this Keycloak still uses it",
+		"Then delete the client `lsn-operator` only once no other platform of this Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, and tell the owners",
 		"this platform, if it is still on `v0.5`, moves at its next pass once `lsn-operator` is gone"} {
 		if !strings.Contains(step, want) {
 			t.Errorf("no %q in the canonical step", want)
@@ -249,7 +249,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 			"token that removing the file does not revoke: sign that session out, in the console of the master realm, Sessions)",
 		"Keep `--allow-missing-template-keys=true` on these reads",
 		"any other reason proves nothing, and a read right after the annotate may still show the previous pass",
-		"until the mark goes (step c below drops it), the operator retires no admin",
+		"until step c below deletes the Secret of the client (which drops the mark), the operator retires no admin",
 		"or the Secret still names `lsn-operator` (read the client id as above)",
 		"The pass of that move says that `lsn-operator` is not on this Keycloak (a Secret restored from before a move on this " +
 			"same Keycloak says it too, with nothing left).",
@@ -343,9 +343,10 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	// only after, if at all: in another order the next pass realigns the client (MUST 2 of lsn-main's addendum on eb2d6866). A
 	// rotation keeps the operator running.
 	stop := strings.Index(text, "To stop the operator, in this order:")
-	if stop < 0 || !strings.Contains(text, "To rotate the secret of the client, the operator running on (while step d of **The step "+
-		"of `v0.5` on a former Keycloak** keeps the mark, never delete this Secret: the next pass runs the step of the client of "+
-		"`v0.5` with the admins that the operator kept):") {
+	if stop < 0 || !strings.Contains(text, "To rotate the secret of the client, the operator running on: On a Keycloak that the operator runs, while another "+
+		"platform may log in with a tagged `lsn-operator` there, or you cannot tell, or while step d of **The step of "+
+		"`v0.5` on a former Keycloak** keeps the mark: never delete this Secret, and give the operator no admin (step d). "+
+		"Then neither regenerate the client nor delete this Secret. Otherwise, regenerate the secret in Keycloak,") {
 		t.Fatal("no stop order or no rotation")
 	}
 	order := text[stop:]

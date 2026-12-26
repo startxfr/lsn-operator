@@ -95,6 +95,51 @@ func TestNoTextOfAnyKindSendsAPersonToAFormerKeycloak(t *testing.T) {
 	if !strings.Contains(notFound, "another writer deleted that client first") {
 		t.Fatalf("setup: no note of a 404: %q", notFound)
 	}
+	// RH3 of lsn-main's verdict on 5442041a: the notes of the step after a delete, every branch of legacyNote and legacyRefusedWhy, the
+	// reasons of unauthorized_client, the other side of both Warnings, and every branch of IdentityLeftovers.
+	counted := revb23StepSetup(t)
+	ctx := context.Background()
+	oldClient := counted.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID)
+	user, err := counted.fake.ServiceAccountUserID(ctx, keycloak.MasterRealm, oldClient.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := counted.fake.AddClientRoles(ctx, keycloak.MasterRealm, user, keycloak.MasterRealmClient, "view-users"); err != nil {
+		t.Fatal(err)
+	}
+	revb23NotFoundAdmin(counted)
+	_, notFoundCounted := counted.pass()
+	if !strings.Contains(notFoundCounted, "not taken over") {
+		t.Fatalf("setup: no count in the note of a 404: %q", notFoundCounted)
+	}
+	failed := revb23StepSetup(t)
+	revb24CheckFails(failed)
+	_, failedCheck := failed.pass()
+	extra := map[string]string{
+		"the note of a 404 with a count":   notFoundCounted,
+		"the note of a failed check":       failedCheck,
+		"legacyNote too many":              legacyNote(ctx, own.ClientID, keycloak.ErrTooManyRoles),
+		"legacyNote own too many":          legacyNote(ctx, own.ClientID, &ownTooManyRoles{own: own.ClientID, count: 5}),
+		"legacyRefusedWhy wrong secret":    legacyRefusedWhy(legacy, errWrongSecret),
+		"legacyRefusedWhy no verdict":      legacyRefusedWhy(legacy, "fake: no answer"),
+		"unauthorized_client managed":      revA25UnauthorizedWhy(t, "", false),
+		"unauthorized_client managed mark": revA25UnauthorizedWhy(t, "url:https://old.example.org", false),
+		"unauthorized_client external":     revA25UnauthorizedWhy(t, "", true),
+		"IdentityLeftovers every branch":   tag29EveryLeftoversBranch(t),
+	}
+	for _, step := range []struct {
+		name  string
+		admin func(*d3)
+	}{{"the note of a newcomer", tag29Newcomer}, {"the note of the same id", tag29SameID}, {"the note of a 504", tag29Gateway}} {
+		x := revb23StepSetup(t)
+		step.admin(x)
+		_, extra[step.name] = x.pass()
+	}
+	for _, reason := range []string{residualUnreachable, residualNotManaged} {
+		for i, w := range revb25Warnings(t, reason, "fake why") {
+			extra[fmt.Sprintf("the Warning %d of %s", i+1, reason)] = w
+		}
+	}
 	texts := map[string]string{
 		"keptForeignNote external":         keptForeignNote(ext, false),
 		"keptForeignNote managed":          keptForeignNote(mgd, false),
@@ -129,6 +174,9 @@ func TestNoTextOfAnyKindSendsAPersonToAFormerKeycloak(t *testing.T) {
 	for i, w := range tag28RecordMismatchWarnings(t) {
 		texts["the Warning "+string(rune('1'+i))] = w
 	}
+	for k, v := range extra {
+		texts[k] = v
+	}
 	for _, f := range []string{
 		filepath.Join("..", "..", "api", "v1alpha1", "suiteplatform_types.go"),
 		filepath.Join("..", "..", "config", "crd", "bases", "lasuite.startx.fr_suiteplatforms.yaml"),
@@ -151,14 +199,23 @@ func TestNoTextOfAnyKindSendsAPersonToAFormerKeycloak(t *testing.T) {
 		}
 		texts[f] = string(raw)
 	}
+	// Another subject, each in its page and as its whole sentence only (RH3 of lsn-main's verdict on 5442041a): the Database object
+	// of CloudNativePG, the labels of a namespace.
+	other := map[string]string{
+		"identity.md":       "# 1. let cloudnativepg drop the database, then delete its database object.",
+		"deploying-apps.md": "to take over a namespace that the operator labelled, remove the annotation and then change the labels.",
+	}
 	for name, text := range texts {
 		if text == "" && !strings.Contains(name, "no mark") && !strings.HasSuffix(name, "bare") {
 			t.Errorf("setup: %s is empty", name)
 		}
 		folded := strings.ToLower(strings.Join(strings.Fields(strings.NewReplacer("//", " ", "<br />", " ").Replace(text)), " "))
-		// Another subject: the Database object of CloudNativePG (identity.md), the labels of a namespace (deploying-apps.md).
-		folded = strings.NewReplacer("then delete its database object", "", "to take over a namespace that the operator "+
-			"labelled, remove the annotation", "").Replace(folded)
+		if sentence, ok := other[filepath.Base(name)]; ok && strings.HasSuffix(name, ".md") {
+			if n := strings.Count(folded, sentence); n != 1 {
+				t.Errorf("%s: the sentence on another subject is there %d times, want 1: %q", name, n, sentence)
+			}
+			folded = strings.Replace(folded, sentence, "", 1)
+		}
 		for _, b := range formerKeycloakBanned {
 			if b == "under the guard" && filepath.Base(name) == "upgrading.md" {
 				continue
@@ -172,8 +229,8 @@ func TestNoTextOfAnyKindSendsAPersonToAFormerKeycloak(t *testing.T) {
 
 // TestTheWarningsOfARecordOfAnotherKeycloakAreFixed (SH2): the two Warnings, word for word.
 func TestTheWarningsOfARecordOfAnotherKeycloakAreFixed(t *testing.T) {
-	got := strings.Join(tag28RecordMismatchWarnings(t), "\n")
-	for _, want := range []string{
+	got := tag28RecordMismatchWarnings(t)
+	for i, want := range []string{
 		"Warning IdentityNotChecked the operator could not look at the realms fake-spec-realm that only the spec of this Suite names " +
 			"(they were recorded on another Keycloak than the one of the platform now): their clients there are a residual for the " +
 			"owner of that Keycloak, nothing through a former URL (identity.md, Cleaning up by hand)",
@@ -182,8 +239,9 @@ func TestTheWarningsOfARecordOfAnotherKeycloakAreFixed(t *testing.T) {
 			"owner of that Keycloak, nothing through a former URL (identity.md, Cleaning up by hand); they are recorded in " +
 			"status.identityResiduals of SuitePlatform dev",
 	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("no %q in %q", want, got)
+		// One Warning per event, word for word (RH3 of lsn-main's verdict on 5442041a).
+		if got[i] != want {
+			t.Errorf("Warning %d:\n got %q\nwant %q", i+1, got[i], want)
 		}
 	}
 }
@@ -224,11 +282,16 @@ func TestTheTag28DocSentences(t *testing.T) {
 	for _, want := range []string{
 		// d: the initial admin runs the check alone, and what giving no admin means.
 		"with no delete of the Secret too, and with the initial admin alone when it logs in, with no admin given.",
-		"Giving the operator no admin means: no Secret `<name>-keycloak-bootstrap-admin` in the namespace of the platform (delete " +
-			"one that is there, dry run first), and the initial admin of `<name>-keycloak-initial-admin` disabled there with an " +
-			"admin that you made (**The console**; the operator later records it as retired); under this doubt, do not restore the " +
-			"initial admin in its Secret and give no bootstrap-admin Secret, whatever `IdentityReady` asks; if you cannot make " +
-			"sure, do not switch the platform to that Keycloak.",
+		"Giving the operator no admin means: no Secret `<name>-keycloak-bootstrap-admin` in the namespace of the platform " +
+			"(delete one that is there: `KUBERC=off command kubectl -n <namespace> delete secret " +
+			"<name>-keycloak-bootstrap-admin --dry-run=server -o name`, then the same without `--dry-run=server`), and the " +
+			"initial admin of `<name>-keycloak-initial-admin` disabled there with an admin of your own on this Keycloak: " +
+			"through the console of an admin that works; the `bootstrap-admin` command of Keycloak only when no admin works, " +
+			"and then with every node of Keycloak stopped, as its guide says (**The console**); if you have none, keep the " +
+			"mark, give no bootstrap-admin Secret, tell the owners and stop: do not switch a platform to that Keycloak. The " +
+			"operator later records the disabled initial admin as retired; under this doubt, do not restore the initial admin " +
+			"in its Secret and give no bootstrap-admin Secret, whatever `IdentityReady` asks; if you cannot make sure, do not " +
+			"switch the platform to that Keycloak.",
 		// b: the managed part, and the login check.
 		"then check a login with it (`kcadm.sh config credentials --server <url> --realm master --user <user> --config <path>`, " +
 			"which prompts: the rules of **A refused client**).",
@@ -237,8 +300,10 @@ func TestTheTag28DocSentences(t *testing.T) {
 			"it an admin only at c, an admin that you made, in a bootstrap-admin Secret made in the same step as the delete of c " +
 			"(**A new bootstrap**), and only if d allows c.",
 		// The other places of the gate.
-		"log in with that `lsn-operator`: no bootstrap-admin Secret, and the initial admin of `<name>-keycloak-initial-admin` " +
-			"disabled, since the check also runs with the initial admin alone).",
+		"(on a Keycloak that the operator runs, step d of **The step of `v0.5` on a former Keycloak** gives the operator no " +
+			"admin while another platform may log in with that `lsn-operator`, or you cannot tell: no bootstrap-admin Secret, " +
+			"and the initial admin of `<name>-keycloak-initial-admin` disabled, since the check also runs with the initial " +
+			"admin alone; on an external one, the switch paragraph keeps a platform still on `v0.5` off a copy).",
 		"or you cannot tell, " + gate + " and do not delete the Secret `<name>-keycloak-operator-client` (its step c); keep the " +
 			"mark, and tell the owners.",
 		"or you cannot tell, " + gate + " and do not do its step c; keep the mark, and tell the owners.",
@@ -246,12 +311,15 @@ func TestTheTag28DocSentences(t *testing.T) {
 		"read the client id that it names first, with the jsonpath read of `.data.clientId` and `cat -vet` of **To stop the " +
 			"operator**, never with `-o yaml`, which prints its secret).",
 		// SH1: the clients of a Suite in the realms of this platform.
-		"For each client of a Suite whose Secret (`<suite>-<app>-oidc`, `<suite>-messages-identity-sync`) has this Suite as its " +
-			"controller (read it as in **Cleaning up by hand**, step 2), and that no team reuses (for a kept client, tell the " +
-			"team): Regenerate its secret, then `KUBERC=off command kubectl -n <namespace> delete secret <name> --dry-run=server " +
-			"-o name`, then the same without `--dry-run=server` (the operator keeps an existing Secret, and writes a new one once " +
-			"it is gone). A Secret with another controller belongs to someone else: keep it. A client that another Suite uses: " +
-			"tell its owner, never regenerate or delete it yourself;",
+		"For each client of a Suite whose Secret (`<suite>-<app>-oidc`, `<suite>-messages-identity-sync`) has this Suite as " +
+			"its controller (the uid of the Suite: `KUBERC=off command kubectl -n <namespace> get suites.lasuite.startx.fr " +
+			"<suite> -o jsonpath='{.metadata.uid}'`; the controller of the Secret: read it as in **Cleaning up by hand**, step " +
+			"2, and again right before each delete), and that no team reuses (the condition `IdentityLeftover` `ClientsKept` of " +
+			"the Suite names the clients that a team reuses; if you cannot tell, keep it, and tell the team): Regenerate its " +
+			"secret, then `KUBERC=off command kubectl -n <namespace> delete secret <name> --dry-run=server -o name`, then the " +
+			"same without `--dry-run=server` (the operator keeps an existing Secret, and writes a new one once it is gone). A " +
+			"Secret with another controller, or with none (a team's own `<suite>-grist-oidc`, for instance), is not the " +
+			"Suite's: keep it. A client that another Suite uses: tell its owner, never regenerate or delete it yourself;",
 		// N2, N4: the event.
 		"also when a later write of that pass fails, and in the message of `IdentityReady`, except in the pass of a plain move " +
 			"from `lsn-operator` (its Secret named it), whose message has no note of it: only the event says it.",
@@ -284,7 +352,7 @@ func TestTheNotesOfTheStepAfterADeleteAreFixed(t *testing.T) {
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "dev"}, Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev"}}
 	_, mgd := revb24Managed()
 	got := refusedClientOrder(sp, mgd, markedCreds(""), keycloak.ClientCredentials{ClientID: "lsn-operator-dev"})
-	if !strings.Contains(got, "step d); otherwise, delete the Secret lasuite-dev/dev-keycloak-operator-client first,") ||
+	if !strings.Contains(got, "step d); otherwise, delete it first,") ||
 		strings.Contains(got, "otherwise, then") {
 		t.Errorf("the order after the gate: %q", got)
 	}
@@ -323,7 +391,8 @@ func (a tag28DeleteIgnored) DeleteClient(ctx context.Context, realm, id string) 
 }
 
 // TestAClientStillListedAfterItsDeleteIsNotDeleted (the survivor C70-still-listed): a delete that answers 2xx while lsn-operator stays
-// listed is no delete of this pass: no event LegacyClientStepRan, the note says "not deleted yet", never that the delete answered, and
+// listed with the same id is no delete of this pass: no event LegacyClientStepRan, the note says that the operator cannot tell (S1 of
+// lsn-main's verdict on 5442041a), never that the check failed, and
 // the mark and the initial admin stay.
 func TestAClientStillListedAfterItsDeleteIsNotDeleted(t *testing.T) {
 	d := revb23StepSetup(t)
@@ -346,7 +415,8 @@ func TestAClientStillListedAfterItsDeleteIsNotDeleted(t *testing.T) {
 	if exact+other != 0 {
 		t.Errorf("events LegacyClientStepRan for a client still listed: %d/%d", exact, other)
 	}
-	if !strings.Contains(note, "of the operator v0.5 is not deleted yet") || strings.Contains(note, "answered, but the check") {
+	if !strings.Contains(note, "the delete answered, but lsn-operator is still listed with the same id: the operator cannot tell "+
+		"whether it is deleted; the roles it may take over were copied") || strings.Contains(note, "answered, but the check") {
 		t.Errorf("the note of a client still listed after its delete: %q", note)
 	}
 	if a := d.annotations(); a[annotationLegacyPending] != tg.marker || a[annotationAdminRetired] != "" {
