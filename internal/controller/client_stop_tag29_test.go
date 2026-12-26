@@ -217,11 +217,13 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"console**). For that initial admin, read only its user name: `KUBERC=off command kubectl -n <namespace> get secret " +
 			"<name>-keycloak-initial-admin --allow-missing-template-keys=true -o jsonpath='{.data.username}' | base64 -d | cat " +
 			"-vet; echo` (never `-o yaml` or `-o json`), and find that user in the master realm. If that user carries the " +
-			"attribute `is_temporary_admin` (console, master, Users, the user, Attributes), disable it in any case: it is the " +
-			"temporary admin that Keycloak made (ADR-0025 D3); tell whoever may use it. If not, or you cannot tell: never " +
-			"disable that user; while its credentials log in, the operator uses them at its next pass and runs the step, and no " +
-			"step here prevents it: tell that user's owner now, who decides (a new password for that user stops it), and the " +
-			"owners of d; keep the mark and stop there (a residual, named for that owner). On a Keycloak that the operator " +
+			"attribute `is_temporary_admin` (console, master, Users, the user, Attributes) and its user name is `temp-admin`, " +
+			"compared without case (the name that the Keycloak operator gives the initial admin; lsn-operator sets no " +
+			"bootstrapAdmin), it is the operator's temporary admin (ADR-0025 D3): disable it in any case, and tell whoever may " +
+			"use it. If not, or you cannot tell (no attribute shown, another name, an initial admin made before Keycloak 26): " +
+			"never disable that user; while its credentials log in, the operator uses them at its next pass and runs the step, " +
+			"and no step here prevents it: tell that user's owner now, who decides (a new password for that user stops it), and " +
+			"the owners of d; keep the mark and stop there (a residual, named for that owner). On a Keycloak that the operator " +
 			"runs, if no admin works, keep the mark, give no admin, tell the owners and stop. Do not switch a platform to that " +
 			"Keycloak.",
 		// The console, scoped to the doubt of step d (lsn-main's ruling on 2cf66ab0).

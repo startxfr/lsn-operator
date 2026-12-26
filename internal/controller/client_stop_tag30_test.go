@@ -951,7 +951,8 @@ func TestTheTag31DocSentences(t *testing.T) {
 		"on their word, this way: " + gate + "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out": 1,
 		// The bearer-only paragraph: the gate before both branches (SHOULD 7 of lsn-main's verdict on 8b26bd37).
 		"or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the " +
-			"operator no admin (step d), set `bearerOnly=false` only. Otherwise, after the strip of step d on a Keycloak that " +
+			"operator no admin (step d), set `bearerOnly=false` only once no admin of the operator logs in (step d with no " +
+			"residual); while one may, keep it as it is, tell the owners and stop there. Otherwise, after the strip of step d on a Keycloak that " +
 			"the operator runs (on an external one, nothing is stripped), after a revocation, whoever made it, or on their " +
 			"word: first the way out": 1,
 		// RA26-4 in the doc gates.
@@ -992,8 +993,11 @@ func TestTheTag31DocSentences(t *testing.T) {
 const tag30Margin = 128
 
 // TestTheLongestReasonsKeepAMargin (lsn-main's ruling (a) on 8b26bd37): at the longest names (a platform of 253 bytes, a namespace of
-// 63) with a foreign mark, the reason of unauthorized_client and the second refused pass keep tag30Margin bytes under the cap. Both
-// are the why of a real pass (lsn-security's NIT on 447957c4: the refused pass with refusedBefore and every admin Secret refused).
+// 63) with a foreign mark, the reason of unauthorized_client and the second refused pass stay whole under the cap. Both are the why
+// of a real pass (lsn-security's NIT on 447957c4: the refused pass with refusedBefore and every admin Secret refused). Changed by
+// lsn-main's ruling (a) on F4 of its verdict on 11809675: the platform reason must be whole (a margin of 0 at least; 56 since F4);
+// the binding margin is S1(b), every safety clause 128 bytes before the cut in the Suite copy (R2's length spec and
+// TestTheSafetyClausesSurviveTheCopyInASuite).
 func TestTheLongestReasonsKeepAMargin(t *testing.T) {
 	ns, mark := strings.Repeat("n", 63), "url:https://old.example.org"
 	for name, text := range map[string]string{
@@ -1006,9 +1010,8 @@ func TestTheLongestReasonsKeepAMargin(t *testing.T) {
 		if !strings.Contains(text, "keep the mark, do not delete the Secret") || strings.HasSuffix(text, "…") {
 			t.Errorf("setup: %s is not the reason of a refused client with its gate, whole: %.300q", name, text)
 		}
-		if maxConditionMessage-len(text) < tag30Margin {
-			t.Errorf("%s keeps %d bytes under the cap at the longest names, want %d at least", name, maxConditionMessage-len(text),
-				tag30Margin)
+		if len(text) > maxConditionMessage || capCondition(text) != text {
+			t.Errorf("%s is cut at the longest names: %d bytes over a cap of %d", name, len(text), maxConditionMessage)
 		}
 	}
 }

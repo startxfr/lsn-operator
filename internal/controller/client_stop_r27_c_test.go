@@ -263,11 +263,8 @@ var revc27Allowed = map[string]string{
 		"this Keycloak)": "adminClause on an external Keycloak: it forbids a bootstrap-admin Secret",
 	"suiteplatform_bootstrap.go: delete the Secret <x> of the bootstrap admin that was used: <x>": "finishGiven: the error of a failed " +
 		"delete of the given Secret, no order",
-	// Added (lsn-main's verdict on 55ee97a5, M2): pendingWhy, the give-back of the admin of adminSecretRef only on the decision of the owner of that
-	// Keycloak, then the stop: no ask.
-	"suiteplatform_bootstrap.go: <x>; give the admin of adminSecretRef back only once the owner of that Keycloak decides that the " +
-		"step may run there (no other platform may log in with that <x>); while one may, or you cannot tell, keep it out, tell the " +
-		"owners and stop there": "pendingWhy on an external Keycloak: the give-back on the owner's decision only, then the stop",
+	// The entry of pendingWhy (M2 of lsn-main's verdict on 55ee97a5) is gone: since F1 of its verdict on 11809675 its tail holds no
+	// ask word (the lever, then the give-back on the owner's decision).
 }
 
 // TestRevC27TheTripwireFoldsTheTextsAndKeysEachOne (Q3): the tripwire of the commit reads one literal at a time and keys its allowlist

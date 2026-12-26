@@ -452,7 +452,8 @@ func TestRevC31TheUntaggedClientTextHasNoAsk(t *testing.T) {
 	if !strings.Contains(why, "that the operator did not create") {
 		t.Fatalf("setup: %q", why)
 	}
-	if !strings.HasSuffix(why, "otherwise remove it (tagging it would make the operator take it over, with its roles)") {
+	// Adapted (B1 of lsn-main's verdict on 11809675): on a Keycloak that the operator runs, the remove comes after the strip of step d.
+	if !strings.HasSuffix(why, "otherwise, after the strip of step d, remove it (tagging it would make the operator take it over, with its roles)") {
 		t.Errorf("the text of an untagged client does not end with its clause: %q", why)
 	}
 	if bad := tag30Ungated(revc29Fold(why)); len(bad) > 0 {

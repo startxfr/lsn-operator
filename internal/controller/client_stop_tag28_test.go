@@ -293,8 +293,10 @@ func TestTheTag28DocSentences(t *testing.T) {
 			"`KUBERC=off command kubectl -n <namespace> get secret <name>-keycloak-initial-admin " +
 			"--allow-missing-template-keys=true -o jsonpath='{.data.username}' | base64 -d | cat -vet; echo` (never `-o yaml` " +
 			"or `-o json`), and find that user in the master realm. If that user carries the attribute `is_temporary_admin` " +
-			"(console, master, Users, the user, Attributes), disable it in any case: it is the temporary admin that Keycloak " +
-			"made (ADR-0025 D3); tell whoever may use it. If not, or you cannot tell: never disable that user; while its " +
+			"(console, master, Users, the user, Attributes) and its user name is `temp-admin`, compared without case (the name " +
+			"that the Keycloak operator gives the initial admin; lsn-operator sets no bootstrapAdmin), it is the operator's " +
+			"temporary admin (ADR-0025 D3): disable it in any case, and tell whoever may use it. If not, or you cannot tell (no " +
+			"attribute shown, another name, an initial admin made before Keycloak 26): never disable that user; while its " +
 			"credentials log in, the operator uses them at its next pass and runs the step, and no step here prevents it: tell " +
 			"that user's owner now, who decides (a new password for that user stops it), and the owners of d; keep the mark and " +
 			"stop there (a residual, named for that owner). On a Keycloak that the operator runs, if no admin works, keep the " +
@@ -370,7 +372,7 @@ func TestTheNotesOfTheStepAfterADeleteAreFixed(t *testing.T) {
 		strings.Contains(got, "otherwise, then") {
 		t.Errorf("the order after the gate: %q", got)
 	}
-	if got := refusedClientOrder(sp, testTarget(), markedCreds(""), keycloak.ClientCredentials{ClientID: "lsn-operator-dev"}); !strings.Contains(got, "ask who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: delete the Secret "+
+	if got := refusedClientOrder(sp, testTarget(), markedCreds(""), keycloak.ClientCredentials{ClientID: "lsn-operator-dev"}); !strings.Contains(got, "ask who did; "+refusedRevocationStop(testTarget())+"delete the Secret "+
 		"lasuite-dev/dev-keycloak-operator-client first,") {
 		t.Errorf("the order of an external Keycloak: %q", got)
 	}

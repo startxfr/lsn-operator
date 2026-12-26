@@ -203,7 +203,7 @@ func TestTheManagedStopRevokesAnInitialAdminNeverRetired(t *testing.T) {
 	if !managedStopWithAGivenAdmin(t, false) {
 		t.Error("the initial admin left enabled should make the client again (the reason of the clause)")
 	}
-	if !strings.Contains(stopParagraph(t), "and the initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it only if it carries `is_temporary_admin`; otherwise never disable it: tell that user's owner)") {
+	if !strings.Contains(stopParagraph(t), "and the initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it only if it carries `is_temporary_admin` and is named `temp-admin`; otherwise never disable it: tell that user's owner)") {
 		t.Errorf("the stop does not list an initial admin that was never retired: %q", stopParagraph(t))
 	}
 }

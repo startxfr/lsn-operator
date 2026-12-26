@@ -67,23 +67,26 @@ func TestTheStepOfV05OnAFormerKeycloakIsTheSimpleProcedure(t *testing.T) {
 			"kubectl -n <namespace> get secret <name>-keycloak-initial-admin --allow-missing-template-keys=true -o " +
 			"jsonpath='{.data.username}' | base64 -d | cat -vet; echo` (never `-o yaml` or `-o json`), and find that user in " +
 			"the master realm. If that user carries the attribute `is_temporary_admin` (console, master, Users, the user, " +
-			"Attributes), disable it in any case: it is the temporary admin that Keycloak made (ADR-0025 D3); tell whoever may " +
-			"use it. If not, or you cannot tell: never disable that user; while its credentials log in, the operator uses them " +
-			"at its next pass and runs the step, and no step here prevents it: tell that user's owner now, who decides (a new " +
-			"password for that user stops it), and the owners of d; keep the mark and stop there (a residual, named for that " +
-			"owner). On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and " +
-			"stop. Do not switch a platform to that Keycloak. Stopping every node stops Keycloak for every platform that uses " +
-			"it: get their owners' word first; on a Keycloak that the operator runs, the operator keeps at least 1 instance, so " +
-			"this guide has no supported step to stop every node there: that route is a residual for v0.12. Where a pod of the " +
-			"Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, " +
-			"never on a command line. The operator later records the disabled initial admin as retired; under this doubt, give " +
-			"no bootstrap-admin Secret (and never write the Secret `<name>-keycloak-initial-admin`), whatever `IdentityReady` " +
-			"asks; if you cannot make sure, do not switch the platform to that Keycloak. With no records, look in the console " +
-			"of this Keycloak (master realm, Clients): no client `lsn-operator` there, and d has nothing to decide; one there, " +
-			"and you cannot tell who logs in with it: keep the mark (if any) and give the operator no admin. While d keeps the " +
-			"mark, these stay, as residuals for their owner: `lsn-operator-<platform>` of this Keycloak may hold the secret " +
-			"that the former Keycloak also holds (the Secret survived the switch), until c; and the operator retires no admin " +
-			"until step c deletes the Secret of the client.",
+			"Attributes) and its user name is `temp-admin`, compared without case (the name that the Keycloak operator gives " +
+			"the initial admin; lsn-operator sets no bootstrapAdmin), it is the operator's temporary admin (ADR-0025 D3): " +
+			"disable it in any case, and tell whoever may use it. If not, or you cannot tell (no attribute shown, another name, " +
+			"an initial admin made before Keycloak 26): never disable that user; while its credentials log in, the operator " +
+			"uses them at its next pass and runs the step, and no step here prevents it: tell that user's owner now, who " +
+			"decides (a new password for that user stops it), and the owners of d; keep the mark and stop there (a residual, " +
+			"named for that owner). On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell " +
+			"the owners and stop. Do not switch a platform to that Keycloak. Stopping every node stops Keycloak for every " +
+			"platform that uses it: get their owners' word first; on a Keycloak that the operator runs, the operator keeps at " +
+			"least 1 instance, so this guide has no supported step to stop every node there: that route is a residual for " +
+			"v0.12. Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes from its " +
+			"Secret through `secretKeyRef`, never on a command line. The operator later records the disabled initial admin as " +
+			"retired; under this doubt, give no bootstrap-admin Secret (and never write the Secret " +
+			"`<name>-keycloak-initial-admin`), whatever `IdentityReady` asks; if you cannot make sure, do not switch the " +
+			"platform to that Keycloak. With no records, look in the console of this Keycloak (master realm, Clients): no " +
+			"client `lsn-operator` there, and d has nothing to decide; one there, and you cannot tell who logs in with it: keep " +
+			"the mark (if any) and give the operator no admin. While d keeps the mark, these stay, as residuals for their " +
+			"owner: `lsn-operator-<platform>` of this Keycloak may hold the secret that the former Keycloak also holds (the " +
+			"Secret survived the switch), until c; and the operator retires no admin until step c deletes the Secret of the " +
+			"client.",
 		"- **b.** If the admin that this platform's operator uses on this Keycloak may share its password with a former " +
 			"Keycloak (a copy of its data, or the same user and password there), change that password. On an external Keycloak: " +
 			"first put the new one in its `adminSecretRef` Secret (the stdin form of **A refused client**), then in Keycloak, " +

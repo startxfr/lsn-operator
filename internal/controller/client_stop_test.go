@@ -135,7 +135,7 @@ func TestAStopUnderARotationPolicyInvalidatesTheRotatedSecret(t *testing.T) {
 // disabled (it logs in by e-mail, so the retire cannot find it by that name) makes the client again once the Secret is deleted;
 // the stop names every initial admin that IdentityReady does not say is disabled, and with it revoked the stop holds.
 func TestAStopRevokesAnInitialAdminThatWasNeverDisabled(t *testing.T) {
-	if !strings.Contains(stopParagraph(t), "and the initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it only if it carries `is_temporary_admin`; otherwise never disable it: tell that user's owner)") ||
+	if !strings.Contains(stopParagraph(t), "and the initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it only if it carries `is_temporary_admin` and is named `temp-admin`; otherwise never disable it: tell that user's owner)") ||
 		!strings.Contains(stopParagraph(t), "any bootstrap-admin Secret (delete that Secret; disable or delete that admin in Keycloak only if you made it for this platform (**A new bootstrap**); otherwise tell its owner)") {
 		t.Errorf("the stop names only some of the admins of a managed Keycloak: %q", stopParagraph(t))
 	}

@@ -371,11 +371,14 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"step with it); on a Keycloak that it runs: any bootstrap-admin Secret (delete that Secret; disable or delete that " +
 		"admin in Keycloak only if you made it for this platform (**A new bootstrap**); otherwise tell its owner), and the " +
 		"initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it " +
-		"only if it carries `is_temporary_admin`; otherwise never disable it: tell that user's owner)); then regenerate the " +
-		"secret of the client in Keycloak (under a secret rotation policy, also invalidate the rotated secret: Console, " +
-		"Credentials, Invalidate, or `kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or " +
-		"disable its service-account user (`invalid_request`, which no realign undoes), leaving the client enabled and in " +
-		"place; delete the Secret only after that, if at all."
+		"only if it carries `is_temporary_admin` and is named `temp-admin`; otherwise never disable it: tell that user's " +
+		"owner)); while an admin that you could not disable may log in (the residual of step d), or under the doubt of step " +
+		"d, never delete the Secret `<name>-keycloak-operator-client` (a pass would bootstrap with it and run the step): " +
+		"the stop then needs that user's owner (a new password for that user); then regenerate the secret of the client in " +
+		"Keycloak (under a secret rotation policy, also invalidate the rotated secret: Console, Credentials, Invalidate, or " +
+		"`kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or disable its service-account " +
+		"user (`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only " +
+		"after that, if at all."
 	if !strings.HasPrefix(order, whole) {
 		t.Errorf("the stop sentence changed: %q", order[:min(len(order), len(whole)+80)])
 	}
@@ -405,5 +408,63 @@ func TestNoSecretReadPrintsItsValues(t *testing.T) {
 	}
 	if n < 1 {
 		t.Error("no annotation check by names")
+	}
+}
+
+// TestARefusedClientHoldsTheWholeRuleOfItsKeep (F4 of lsn-main's verdict on 11809675, condition 3 of its ruling on the managed
+// pointer): the reason of a refused pass on a Keycloak that the operator runs points to identity.md, A refused client, which holds
+// the whole rule of the keep, word for word.
+func TestARefusedClientHoldsTheWholeRuleOfItsKeep(t *testing.T) {
+	const keep = "If you did not delete or disable that client, ask who did: if it may be a revocation, or you cannot tell, keep it as " +
+		"it is, tell the owner and stop there; an admin that the operator holds enables it again when Keycloak answers: take it out " +
+		"first (on a Keycloak that the operator runs: as in step d of **The step of `v0.5` on a former Keycloak**; on an external " +
+		"one: delete this platform's Secret `<adminSecretRef>`, dry run first; if a GitOps tool or a script makes that Secret, take " +
+		"it out of there first, or it comes back at its next sync); if it cannot be taken out (an initial admin that you may not " +
+		"disable, step d), the next answered pass enables it again with that admin: tell the owner of the revocation and that " +
+		"user's owner, who decides (a new password for that user stops it)."
+	section := between(t, strings.Join(strings.Fields(identityDoc(t)), " "), "- **A refused client.**",
+		"First rule out a platform of the same name on this Keycloak")
+	if strings.Count(section, keep) != 1 {
+		t.Errorf("A refused client does not hold the whole rule of the keep once: %q", keep)
+	}
+}
+
+// theSafeSecretReads are the only values of a Secret that the user guide reads (lsn-main's verdict on 11809675, A's check of the Secret
+// reads): the user name of the initial admin (step d, To stop) and the client id of the Secret of a client (To stop, the move, the
+// clients of a Suite); a new read of a value is a visible diff here.
+var theSafeSecretReads = map[string]string{
+	"username": "the user name of the initial admin, read before it is disabled or kept (step d, To stop)",
+	"clientId": "a client id, not a secret, read with cat -vet before a delete or a stop",
+}
+
+// TestTheGuideReadsOnlyTheSafeValuesOfASecret: every command of identity.md that gets a Secret reads, of its values, only those of
+// theSafeSecretReads, and never prints the whole object (-o yaml, -o json; -o jsonpath is the safe form).
+func TestTheGuideReadsOnlyTheSafeValuesOfASecret(t *testing.T) {
+	pages := []string{filepath.Join("..", "..", "docs", "user-guide", "identity.md")}
+	data := regexp.MustCompile(`\.data\.([A-Za-z0-9_.-]+)`)
+	whole := regexp.MustCompile(`(-o\s*|--output[= ])(yaml|json)(\s|$|\x60)`)
+	reads := 0
+	for _, p := range pages {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, span := range regexp.MustCompile("`[^`]*`").FindAllString(strings.Join(strings.Fields(string(raw)), " "), -1) {
+			if !strings.Contains(span, "get secret") {
+				continue
+			}
+			reads++
+			if whole.MatchString(span) {
+				t.Errorf("%s: a read of a Secret prints the whole object: %s", filepath.Base(p), span)
+			}
+			for _, m := range data.FindAllStringSubmatch(span, -1) {
+				if _, ok := theSafeSecretReads[m[1]]; !ok {
+					t.Errorf("%s: a read of the value %q of a Secret, which is not one of the safe reads: %s", filepath.Base(p), m[1], span)
+				}
+			}
+		}
+	}
+	if reads < 5 {
+		t.Fatalf("setup: only %d reads of a Secret found", reads)
 	}
 }

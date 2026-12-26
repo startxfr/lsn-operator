@@ -151,10 +151,16 @@ func TestRevB26NoReasonOfTheAdminAPICheckOrdersADeleteWithoutTheGate(t *testing.
 func TestRevB26AnExternalRefusedOrderSaysNoStepDAbove(t *testing.T) {
 	for _, mark := range []string{"", "this", "url:https://old.example.org"} {
 		why := revb26Pass(t, "dev", "lasuite-dev", "dev-admin", mark, revb26Login(http.StatusUnauthorized, "invalid_client"), true, true)
-		if !strings.Contains(why, "stays refused") || !strings.Contains(why, "restore the admin of the master realm in the Secret dev-admin") {
+		// Adapted (F4 and RA32-2 of lsn-main's verdict on 11809675): with the mark of this target the restore is a statement after
+		// the stop of the mark; and the keep of F4, whose binding words name step d for an initial admin, is left out of the check.
+		want := "restore the admin of the master realm in the Secret dev-admin"
+		if mark == "this" {
+			want = "the admin of the Secret dev-admin is refused by Keycloak"
+		}
+		if !strings.Contains(why, "stays refused") || !strings.Contains(why, want) {
 			t.Fatalf("setup, mark %q: %q", mark, why)
 		}
-		if strings.Contains(why, "step d") {
+		if strings.Contains(strings.Replace(why, refusedRevocationStop(bootstrapTarget{}), "", 1), "step d") {
 			t.Errorf("external, mark %q: a step d that the order does not give: %q", mark, why)
 		}
 	}

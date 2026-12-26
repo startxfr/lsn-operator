@@ -720,14 +720,17 @@ func TestTheLongestRefusedReasonFitsTheCap(t *testing.T) {
 		if !strings.Contains(why, "stays refused") || !strings.Contains(why, want) {
 			t.Errorf("%s: %q", name, why)
 		}
-		// The doubt of a revocation stops first (MUST B and S6 of lsn-main's verdict on 2cf66ab0 + 35f05141).
-		if name == "external" && !strings.Contains(why, "if it may be a revocation, or you cannot tell, keep it as it is, tell the "+
-			"owner and stop there; if not: restore the admin of the master realm") {
-			t.Errorf("external: no doubt of a revocation before the restore: %q", why)
+		// External, the mark of this target (RA32-2, F1 of lsn-main's verdict on 11809675; adapted): after the stop of the mark the
+		// reason is a statement, with no restore, no ask for an admin and no stdin form, and it ends whole with it.
+		if name == "external" {
+			i := strings.Index(why, legacyDeleteOnceStop)
+			rest := strings.ToLower(why[max(i, 0):])
+			if i < 0 || strings.Contains(rest, "restore") || strings.Contains(rest, "give an admin") || strings.Contains(rest, "from stdin") {
+				t.Errorf("external: an ask after the stop of the mark: %q", why)
+			}
 		}
 		if name == "managed" && !strings.HasSuffix(why, "ADR-0025)") || name == "external" &&
-			!strings.HasSuffix(why, "restore the admin of the master realm in the Secret "+dnsName253()+", its password from stdin (identity.md, "+
-				"A refused client)") {
+			!strings.HasSuffix(why, "the admin of the Secret "+dnsName253()+" is refused by Keycloak") {
 			t.Errorf("%s: the hint is cut: %q", name, why[len(why)-80:])
 		}
 	}
@@ -1047,11 +1050,13 @@ func TestTheAdminSecretRefNameIsSafeAtEveryExternalSite(t *testing.T) {
 // whose admin is a bootstrap-admin Secret), and names "A new bootstrap" and a given admin on a Keycloak that the operator runs.
 func TestTheFirstRefusedPassPointsToTheRightProcedure(t *testing.T) {
 	for ext, want := range map[string]string{
+		// Adapted (F4 of lsn-main's verdict on 11809675): the keep of a refused pass is refusedRevocationStop.
 		"dev-admin": "the client lsn-operator-dev is refused as gone or disabled, or half made: if you did not delete or disable it, ask " +
-			"who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: read identity.md, A refused client, " +
+			"who did; " + refusedRevocationStop(bootstrapTarget{}) + "read identity.md, A refused client, " +
 			"before you restore the admin of adminSecretRef; ",
 		// The gate first (lsn-main's verdict on 2d669478).
-		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: if you did not delete or disable it, ask who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, read identity.md, A " +
+		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: if you did not delete or disable it, ask who did; " +
+			refusedRevocationStop(bootstrapTarget{givenSecret: "x"}) + "on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, read identity.md, A " +
 			"new bootstrap, before you give an admin; ",
 	} {
 		why := runPass(t, passCase{external: ext, clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword()})
@@ -1091,9 +1096,9 @@ func TestTheExternalV05ClauseKeepsItsGrantBounds(t *testing.T) {
 	const clause = "; the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check " +
 		"by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by " +
 		"hand (never impersonation, never a role of master-realm); then delete the client lsn-operator only once no other platform " +
-		"of this Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, tell the owners and " +
-		// The stop of lsn-main's ruling on 55ee97a5: no admin back while it holds.
-		"stop there: give the operator no admin back while that holds (the next pass would run the step on that lsn-operator)"
+		"of this Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, " +
+		// The stop of lsn-main's ruling on 55ee97a5, with the lever of F1 of its verdict on 11809675 (adapted).
+		externalAdminLever
 	for name, c := range map[string]passCase{
 		"order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: "url:https://kc.example.org"},
 		"C6":    {clientErr: unauthorizedClient(), adminThere: true},
@@ -1143,7 +1148,13 @@ func TestTheLongestFirstRefusedPassFitsTheCap(t *testing.T) {
 		}
 		end := "ADR-0025)"
 		if ext != "" {
-			end = "its password from stdin (identity.md, A refused client)"
+			// Adapted (RA32-2, F1 of lsn-main's verdict on 11809675): after the stop of the mark, a statement with no ask.
+			end = " is refused by Keycloak"
+			i := strings.Index(why, legacyDeleteOnceStop)
+			rest := strings.ToLower(why[max(i, 0):])
+			if i < 0 || strings.Contains(rest, "restore") || strings.Contains(rest, "give an admin") || strings.Contains(rest, "from stdin") {
+				t.Errorf("external: an ask after the stop of the mark: %q", why)
+			}
 		}
 		if !strings.Contains(why, "of the operator v0.5 is still to do") || !strings.HasSuffix(why, end) {
 			t.Errorf("external %v: %q", ext != "", why)

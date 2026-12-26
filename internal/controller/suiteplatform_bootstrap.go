@@ -135,16 +135,16 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		case refusedBefore && why != "":
 			// The refusal persists, and an admin given now would make the client again with the clientSecret of the Secret: the
 			// delete of the Secret comes first (S2 of lsn-main's verdict on a81002e7, T1 of its list on 94727a8b).
-			why = refusedClientOrder(sp, t, creds, own) + why
+			why = refusedClientOrder(sp, t, creds, own) + afterMark(t, legacyClause(t, creds), why)
 		case recorded && why != "":
 			// The first refused pass: a pointer to the procedure, with no order yet (lsn-main's nit on 343cbc4c).
 			// The doubt of a revocation comes first, as in the second pass: it scopes the pointer, the clause of the mark and the
 			// ask that follows (M4 of lsn-main's verdict on 55ee97a5; a bootstrap enables the client again).
 			why = "the client " + capText(own.ClientID) + " is refused as gone or disabled, or half made: if you did not delete or " +
-				"disable it, ask who did; " + revocationStop + adminAsk(t, creds,
+				"disable it, ask who did; " + refusedRevocationStop(t) + adminAsk(t, creds,
 				"read identity.md, A new bootstrap, before you give an admin",
 				"read identity.md, A refused client, before you restore the admin of adminSecretRef") +
-				legacyClauseOf(t, creds, true) + legacyJoin(legacyClauseOf(t, creds, true)) + why
+				legacyClauseOf(t, creds, true) + legacyJoin(legacyClauseOf(t, creds, true)) + afterMark(t, legacyClauseOf(t, creds, true), why)
 		}
 		return why, "", err
 	}
@@ -173,7 +173,7 @@ func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, cr
 	t.clientSecret = secret // the same as managedTarget's at run time; a target built by hand (the specs) has none
 	// "otherwise, delete it first" after the gate (lsn-main's NIT on 7fb78708, and its wording on 5442041a).
 	order := "the client " + capText(own.ClientID) + " stays refused as gone or disabled, or half made: if you did not delete or " +
-		"disable it, ask who did; " + revocationStop +
+		"disable it, ask who did; " + refusedRevocationStop(t) +
 		adminAsk(t, creds, "delete it first", "delete the Secret "+secret+" first") +
 		", for a new random secret, " + adminClause(t)
 	if t.givenSecret == "" {
@@ -187,6 +187,23 @@ func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, cr
 // revocationStop is the doubt of a revocation before every way out that undoes a change in Keycloak: it stops there (S6 of
 // lsn-main's verdict on 2cf66ab0 + 35f05141).
 const revocationStop = "if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: "
+
+// refusedRevocationStop is revocationStop for a client refused as gone or disabled, in both refused passes: an admin that the operator
+// holds makes the client again, or enables it, at the first pass where Keycloak answers, so the keep says how to take that admin out,
+// and who decides when it cannot be (F4 of lsn-main's verdict on 11809675; D2, no automatic enable of a client that someone else
+// disabled, stays a condition of the tag). On a Keycloak that the operator runs, the text points to identity.md, A refused client,
+// which holds the whole rule: the reason has no room for it at the longest names (lsn-main's ruling on F4, option A, form 2).
+func refusedRevocationStop(t bootstrapTarget) string {
+	keep := strings.TrimSuffix(revocationStop, "; if not: ")
+	if t.givenSecret != "" {
+		return keep + "; an admin of the operator enables it again (identity.md, A refused client); if not: "
+	}
+	return keep + "; an admin that the operator holds enables it again when Keycloak answers: take it out first (delete this " +
+		"platform's Secret <adminSecretRef>, dry run first; if a GitOps tool or a script makes that Secret, take it out of there " +
+		"first, or it comes back at its next sync); if it cannot be taken out (an initial admin that you may not disable, step d), " +
+		"the next answered pass enables it again with that admin: tell the owner of the revocation and that user's owner, who " +
+		"decides (a new password for that user stops it); if not: "
+}
 
 // stepDGate is step d before any delete order of the Secret of the client, on every Keycloak that the operator runs: the delete and the
 // admin that it asks for would let the next pass run the step of the client of v0.5 on any tagged lsn-operator there, which the
@@ -298,8 +315,34 @@ func legacyClauseOf(t bootstrapTarget, creds *corev1.Secret, named bool) string 
 // target: the keep stops there, and no admin comes back while it holds, since the next pass would run the step on that lsn-operator
 // (class 1 of the user's rule, lsn-main's ruling on 55ee97a5). legacyJoin puts "otherwise" before what follows it.
 const legacyDeleteOnceStop = "then delete the client " + identity.LegacyOperatorClientID + " only once no other platform of this " +
-	"Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, tell the owners and stop there: " +
-	"give the operator no admin back while that holds (the next pass would run the step on that " + identity.LegacyOperatorClientID + ")"
+	"Keycloak, of any cluster, may still log in with it; if one may, or you cannot tell, keep it, " + externalAdminLever
+
+// externalAdminLever is what stops the step on an external Keycloak while another platform may log in with lsn-operator there: the
+// admin of adminSecretRef may still be in (after no answer, a 503 or a gateway's 401), and the next answered pass would run the step
+// with it, so the lever is this platform's Secret, never the admin itself, and it comes back only on the decision of the owner of
+// that Keycloak (F1 of lsn-main's verdict on 11809675).
+const externalAdminLever = "delete this platform's Secret <adminSecretRef> if it is there (dry run first; if a GitOps tool or a " +
+	"script makes that Secret, take it out of there first, or it comes back at its next sync), tell the owners and stop there: give " +
+	"that admin back only once the owner of that Keycloak decides that the step may run there"
+
+// pendingStatement is why with no ask for an admin or a restore: what is wrong with the admin, as a statement.
+func pendingStatement(why string) string {
+	if i := strings.Index(why, ": "+revocationStop); i >= 0 {
+		why = why[:i] // the admin of the Secret ... is refused by Keycloak
+	}
+	return strings.TrimSuffix(why, ": an admin of the master realm is needed") // waiting for the admin ... (Secret ...)
+}
+
+// afterMark is the text that follows the clause of the mark in a refused pass. After the stop of legacyDeleteOnceStop (an external
+// Keycloak with the mark of this target), which already names the lever and gives the admin of adminSecretRef back only on the
+// decision of the owner of that Keycloak, it is a statement with no ask (RA32-2, settled by F1 of lsn-main's verdict on 11809675);
+// else why itself.
+func afterMark(t bootstrapTarget, clause, why string) string {
+	if t.givenSecret == "" && strings.HasSuffix(clause, legacyDeleteOnceStop) {
+		return pendingStatement(why)
+	}
+	return why
+}
 
 // legacyJoin is what joins the clause of the mark to the text that follows it: "; otherwise, " after the stop of
 // legacyDeleteOnceStop, else "; ".
@@ -824,14 +867,8 @@ func pendingWhy(t bootstrapTarget, why string) string {
 	if t.givenSecret != "" {
 		return why
 	}
-	stmt := why
-	if i := strings.Index(stmt, ": "+revocationStop); i >= 0 {
-		stmt = stmt[:i] // the admin of the Secret ... is refused by Keycloak
-	}
-	stmt = strings.TrimSuffix(stmt, ": an admin of the master realm is needed") // waiting for the admin ... (Secret ...)
-	return stmt + "; give the admin of adminSecretRef back only once the owner of that Keycloak decides that the step may run there " +
-		"(no other platform may log in with that " + identity.LegacyOperatorClientID + "); while one may, or you cannot tell, keep it " +
-		"out, tell the owners and stop there"
+	return pendingStatement(why) + "; if another platform of this Keycloak, of any cluster, may still log in with that " +
+		identity.LegacyOperatorClientID + ", or you cannot tell, keep it, " + externalAdminLever
 }
 
 // legacyPendingHere says that the step of the client of v0.5 is still to do on this very target: only then does the operator act on it.
@@ -2059,7 +2096,7 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 	case !found.Managed():
 		return fmt.Sprintf("the master realm has a client %s that the operator did not create (no %s attribute); "+
 			"it is left alone: ask who made it; if a person or another platform may use it, or you cannot tell, keep it and tell its "+
-			"owner (the platform waits); %sotherwise remove it (tagging it would make the operator take it over, with its roles)", own.ClientID,
+			"owner (the platform waits); %sremove it (tagging it would make the operator take it over, with its roles)", own.ClientID,
 			keycloak.ManagedAttribute, gate)
 	case found.Owner() != owner && found.Owner() != keycloak.LegacyOwner:
 		return fmt.Sprintf("the client %s of the master realm belongs to %s, which the operator leaves alone",
@@ -2229,15 +2266,21 @@ func maskedText(err error) (text string, kube, ok bool) {
 	return "", false, false
 }
 
-// untaggedGate is the gate of step d before the remove of an untagged client of the same name, on a Keycloak that the operator runs:
-// once it is removed, the next pass makes the client and runs the step with the admin that works (M5 of lsn-main's verdict on 55ee97a5). An external
-// Keycloak runs no step after it: nothing.
+// untaggedGate is what comes right before "remove it" for an untagged client of the same name. On a Keycloak that the operator runs it
+// is the gate of step d, ended like stepDGate: once that client is removed, the next pass makes the client and runs the step with the
+// admin that works, so the remove comes only after the strip of step d (M5 of lsn-main's verdict on 55ee97a5, B1 of its verdict on
+// 11809675). An external Keycloak runs no step after it: "otherwise ", the text of before.
 func untaggedGate(t bootstrapTarget) string {
 	if t.givenSecret == "" {
-		return ""
+		return "otherwise "
+	}
+	keep := ""
+	if t.creds != nil && t.creds.Annotations[annotationLegacyPending] != "" {
+		keep = "keep the mark, "
 	}
 	return "on a Keycloak that the operator runs, while another platform may log in with a tagged " + identity.LegacyOperatorClientID +
-		" here, or you cannot tell: keep it and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); "
+		" here, or you cannot tell: " + keep + "keep it and give the operator no admin (identity.md, The step of v0.5 on a former " +
+		"Keycloak, step d); otherwise, after the strip of step d, "
 }
 
 // capBytes cuts v to at most n bytes, on a rune boundary, with an ellipsis.

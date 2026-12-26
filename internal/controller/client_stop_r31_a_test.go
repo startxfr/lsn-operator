@@ -13,6 +13,9 @@ package controller
 //     decision of the owner of that Keycloak; RA31-4 keeps "dry run" and "GitOps".
 //   - RA31-2: the keep of step d is M1's "If not, or you cannot tell: never disable that user"; M1's words of the residual,
 //     "the operator uses them at its next pass and runs the step", join the list of what says so.
+//   - Round 31 (lsn-main's verdict on 11809675): RA31-2 reads M1's new keep ("If not, or you cannot tell (no attribute shown, ...):
+//     never disable that user"); RA31-6 reads "remove it", which B1 puts after the gate and the strip of step d; RA31-7 reads M1's
+//     check with the name temp-admin.
 //   - RA31-5: the branches are M4's "a revocation is lifted only by whoever made it, or on their word" (invalid_request, roles);
 //     the check reads "whoever made it" as the owner of the revocation.
 //   - RA31-7: the check is M1's "disable it only if it carries `is_temporary_admin`; otherwise never disable it".
@@ -62,7 +65,7 @@ func TestRevA31AnotherPlatformsAdminSecretIsNeverDeletedOnATell(t *testing.T) {
 // guide), or give a lever. Expected: FAILS on 55ee97a5.
 func TestRevA31UnderTheDoubtOfDAKeptInitialAdminIsNamedAsAnAdminOfTheOperator(t *testing.T) {
 	d := between(t, tag23Doc(t), "- **d.** On a Keycloak that the operator runs, before b and c.", "- **b.**")
-	const keep = "If not, or you cannot tell: never disable that user"
+	const keep = "If not, or you cannot tell (no attribute shown, another name, an initial admin made before Keycloak 26): never disable that user"
 	i := strings.Index(d, keep)
 	if i < 0 {
 		t.Fatalf("setup: no keep of the initial admin in step d: %q", d)
@@ -203,7 +206,7 @@ func TestRevA31TheRemoveOfAnUntaggedClientWaitsForStepD(t *testing.T) {
 	grantRoles(d.fake, identity.LegacyOperatorClientID, "fake-other-cluster-realm")
 	why, _ := d.pass()
 	low := strings.ToLower(strings.Join(strings.Fields(why), " "))
-	i := strings.Index(low, "otherwise remove it")
+	i := strings.Index(low, "remove it")
 	if i < 0 || d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
 		t.Fatalf("setup: why %q", why)
 	}
@@ -232,7 +235,7 @@ func TestRevA31TheRemoveOfAnUntaggedClientWaitsForStepD(t *testing.T) {
 func TestRevA31ToStopChecksTheAdminThatItDisables(t *testing.T) {
 	stop := between(t, tag23Doc(t), "To stop the operator, in this order:", "Check the effect.")
 	run := between(t, stop, "on a Keycloak that it runs:", "then regenerate the secret of the client")
-	checked := strings.Contains(run, "disable it only if it carries `is_temporary_admin`; otherwise never disable it")
+	checked := strings.Contains(run, "disable it only if it carries `is_temporary_admin` and is named `temp-admin`; otherwise never disable it")
 	if !checked || strings.Contains(run, "disable it in any case") {
 		t.Errorf("To stop disables the admins that the Secrets name with no check of who they are: %q", run)
 	}

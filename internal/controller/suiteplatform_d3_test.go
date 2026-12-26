@@ -3415,7 +3415,7 @@ func TestARefusedRecordedClientAsksToDeleteItsSecretFirst(t *testing.T) {
 	first, _ := d.pass()
 	if strings.Contains(first, "stays refused") || !strings.Contains(first, "give an admin of the master realm") ||
 		!strings.HasPrefix(first, "the client lsn-operator-dev is refused as gone or disabled, or half made: if you did not delete or "+
-			"disable it, ask who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: "+"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot "+
+			"disable it, ask who did; "+refusedRevocationStop(bootstrapTarget{givenSecret: "x"})+"on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot "+
 			"tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The "+
 			"step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, read "+
 			"identity.md, A new bootstrap, before you give an admin; ") || d.annotations()[annotationClientRefused] != "kc-uid" {
@@ -3425,7 +3425,7 @@ func TestARefusedRecordedClientAsksToDeleteItsSecretFirst(t *testing.T) {
 	// On a Keycloak that the operator runs, step d comes before the delete order (H3 of lsn-main's verdict on 7fb78708, its ruling on
 	// bdba4502).
 	order := strings.Index(why, "the client lsn-operator-dev stays refused as gone or disabled, or half made: if you did not delete "+
-		"or disable it, ask who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak that the operator runs, while another platform may log in with a tagged "+
+		"or disable it, ask who did; "+refusedRevocationStop(bootstrapTarget{givenSecret: "x"})+"on a Keycloak that the operator runs, while another platform may log in with a tagged "+
 		"lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the "+
 		"operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, delete it first, for a "+
 		"new random secret, with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin, never in --from-literal) (identity.md, A "+
@@ -3766,7 +3766,7 @@ func TestAnUntaggedClientIsToBeRemovedNeverTagged(t *testing.T) {
 	if !strings.Contains(why+note, "it is left alone: ask who made it; if a person or another platform may use it, or you cannot tell, "+
 		"keep it and tell its owner (the platform waits); on a Keycloak that the operator runs, while another platform may log in "+
 		"with a tagged lsn-operator here, or you cannot tell: keep it and give the operator no admin (identity.md, The step of v0.5 "+
-		"on a former Keycloak, step d); otherwise remove it (tagging it would make the operator take it over") || // M5 of lsn-main's verdict on 55ee97a5
+		"on a former Keycloak, step d); otherwise, after the strip of step d, remove it (tagging it would make the operator take it over") || // M5 of lsn-main's verdict on 55ee97a5, B1 of its verdict on 11809675
 
 		strings.Contains(why+note, "remove it or tag it") {
 		t.Errorf("why %q, note %q", why, note)

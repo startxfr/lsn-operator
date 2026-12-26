@@ -27,21 +27,98 @@ import (
 	"testing"
 )
 
-// m8Packages are the directories whose non-test Go files are digested, relative to this package.
-var m8Packages = []string{".", filepath.Join("..", "identity")}
+// m8Packages are the directories whose non-test Go files are digested, relative to this package: internal/keycloak too, whose texts
+// reach the reasons through keycloakText (C-F2 of lsn-main's verdict on 11809675, mutant K1).
+var m8Packages = []string{".", filepath.Join("..", "identity"), filepath.Join("..", "keycloak")}
+
+// m8OutOfScope are the packages of the module that the M8 packages import and whose texts the digest does not cover, each with why.
+// A new import of the module that is neither in m8Packages nor here fails TestEveryImportOfTheM8PackagesIsDigestedOrNamed.
+var m8OutOfScope = map[string]string{
+	"api/v1alpha1": "the API types: condition types, reasons, label and annotation names and field docs; no message text, the " +
+		"controllers write every message",
+	"internal/access": "the enrolment checks: its refusal messages reach the Degraded condition of a Suite or a platform (namespace, " +
+		"domain, host); no Keycloak, admin, client or Secret procedure",
+	"internal/apply":            "server-side apply of rendered objects: errors only, wrapped by the controllers",
+	"internal/apps/connection":  "the connection Secrets of the apps: keys and data, no message",
+	"internal/apps/docs":        "the values of the Docs chart: no message",
+	"internal/apps/drive":       "the values of the Drive chart: no message",
+	"internal/apps/filescanner": "the values of the file scanner chart: no message",
+	"internal/apps/grist":       "the values and settings of Grist: its refusals reach the conditions of a Grist, not the identity",
+	"internal/apps/messages":    "the values of the Messages chart: no message",
+	"internal/apps/rescan":      "the rescan Job of the file scanner: no message",
+	"internal/chart":            "the chart loader: errors only",
+	"internal/infra": "the objects of the infrastructure (CNPG, Valkey, OpenSearch, S3) and their checks: its texts reach " +
+		"InfrastructureReady of a Suite; no Keycloak, admin or client procedure",
+	"internal/platform": "the detection of the platform and of its providers: its texts reach ProviderAvailable through " +
+		"ProviderMissing and KeycloakMissing; no admin, client or Secret procedure",
+	"internal/release": "the Suite releases (fetch, verify, policy): its texts reach ReleaseResolved; no identity procedure",
+	"internal/render":  "the rendering of the charts: errors only",
+}
+
+// m8TextNames, when set by m8Source, are the names of the texts of every M8 package (consts and vars with a string value, funcs with a
+// string result): a reference to one counts in the digest of the declaration that holds it, across packages too.
+var m8TextNames map[string]bool
+
+// m8Texts are the names of the texts of files: a const or var whose value holds a string literal or whose type is string, a func
+// with a string result (C's rule, C-F1 of lsn-main's verdict on 11809675).
+func m8Texts(files map[string]*ast.File) map[string]bool {
+	texts := map[string]bool{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Type.Results == nil {
+					continue
+				}
+				for _, r := range d.Type.Results.List {
+					if id, ok := r.Type.(*ast.Ident); ok && id.Name == "string" {
+						texts[d.Name.Name] = true
+					}
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					v, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					hasText := false
+					ast.Inspect(v, func(n ast.Node) bool {
+						if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING {
+							hasText = true
+						}
+						return true
+					})
+					if id, ok := v.Type.(*ast.Ident); ok && id.Name == "string" {
+						hasText = true
+					}
+					for _, id := range v.Names {
+						texts[id.Name] = texts[id.Name] || hasText
+					}
+				}
+			}
+		}
+	}
+	return texts
+}
 
 // m8Excluded are the exact literals (their value, unquoted) that the digest skips, each with its reason. It is empty: every literal
 // is in, annotation and label names, keys, field paths and log keys included.
 var m8Excluded = map[string]string{}
 
-// m8Declarations returns, for each top-level declaration of the non-test Go files of dir that holds a string literal, its key
-// ("<package dir>/<file>: <name>") and the digest of its literals, in source order.
+// m8Declarations returns, for each top-level declaration of the non-test Go files of dir that holds a string or rune literal, a
+// string(...) conversion or the name of a text (m8Texts, or m8TextNames when set), its key ("<package dir>/<file>: <name>") and the
+// digest of those literals and names, in source order (C's rule): a text composed of existing names, a gate dropped from a
+// composition, or a text of runes or bytes, changes a digest; a change of logic alone does not.
 func m8Declarations(t *testing.T, dir string, files map[string]*ast.File) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	pkg := filepath.Base(dir)
 	if dir == "." {
 		pkg = "controller"
+	}
+	texts := m8TextNames
+	if texts == nil {
+		texts = m8Texts(files)
 	}
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -55,16 +132,26 @@ func m8Declarations(t *testing.T, dir string, files map[string]*ast.File) map[st
 			for _, unit := range m8Units(decl) {
 				var vals []string
 				ast.Inspect(unit.node, func(n ast.Node) bool {
-					lit, ok := n.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						return true
-					}
-					v, err := strconv.Unquote(lit.Value)
-					if err != nil {
-						t.Fatalf("%s: %s: cannot unquote %s: %v", name, unit.name, lit.Value, err)
-					}
-					if _, skip := m8Excluded[v]; !skip {
-						vals = append(vals, v)
+					switch x := n.(type) {
+					case *ast.BasicLit:
+						if x.Kind != token.STRING && x.Kind != token.CHAR {
+							return true
+						}
+						v, err := strconv.Unquote(x.Value)
+						if err != nil {
+							t.Fatalf("%s: %s: cannot unquote %s: %v", name, unit.name, x.Value, err)
+						}
+						if _, skip := m8Excluded[v]; !skip {
+							vals = append(vals, "l:"+v)
+						}
+					case *ast.CallExpr:
+						if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "string" {
+							vals = append(vals, "c:string") // a conversion to a string: its text may be of runes or bytes
+						}
+					case *ast.Ident:
+						if texts[x.Name] {
+							vals = append(vals, "i:"+x.Name)
+						}
 					}
 					return true
 				})
@@ -129,36 +216,103 @@ func m8Units(decl ast.Decl) []m8Unit {
 // m8Source parses the non-test Go files of every directory of m8Packages and returns the digests of their declarations.
 func m8Source(t *testing.T) map[string]string {
 	t.Helper()
+	parsed := map[string]map[string]*ast.File{}
+	all := map[string]*ast.File{}
+	for _, dir := range m8Packages {
+		parsed[dir] = m8Parse(t, dir)
+		for p, f := range parsed[dir] {
+			all[p] = f
+		}
+	}
+	// The names of the texts of every M8 package, so that identity.X or keycloak.X counts where it is used.
+	m8TextNames = m8Texts(all)
+	defer func() { m8TextNames = nil }()
 	out := map[string]string{}
 	for _, dir := range m8Packages {
-		fset := token.NewFileSet()
-		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files := map[string]*ast.File{}
-		for _, p := range paths {
-			if strings.HasSuffix(p, "_test.go") {
-				continue
-			}
-			src, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f, err := parser.ParseFile(fset, p, src, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatalf("parse %s: %v", p, err)
-			}
-			files[p] = f
-		}
-		if len(files) == 0 {
-			t.Fatalf("setup: no Go file in %s", dir)
-		}
-		for k, v := range m8Declarations(t, dir, files) {
+		for k, v := range m8Declarations(t, dir, parsed[dir]) {
 			out[k] = v
 		}
 	}
 	return out
+}
+
+// m8Parse parses the non-test Go files of dir; none, or a parse error, fails the spec.
+func m8Parse(t *testing.T, dir string) map[string]*ast.File {
+	t.Helper()
+	fset := token.NewFileSet()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]*ast.File{}
+	for _, p := range paths {
+		if strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := parser.ParseFile(fset, p, src, parser.SkipObjectResolution|parser.ParseComments)
+		if err != nil {
+			t.Fatalf("parse %s: %v", p, err)
+		}
+		files[p] = f
+	}
+	if len(files) == 0 {
+		t.Fatalf("setup: no Go file in %s", dir)
+	}
+	return files
+}
+
+// TestNoM8PackageEmbedsAFile (C-F3 of lsn-main's verdict on 11809675): a text read from an embedded file has no literal in the
+// source, so no digest would see it change: a //go:embed in an M8 package fails here.
+func TestNoM8PackageEmbedsAFile(t *testing.T) {
+	for _, dir := range m8Packages {
+		for p, f := range m8Parse(t, dir) {
+			for _, g := range f.Comments {
+				for _, c := range g.List {
+					if strings.HasPrefix(c.Text, "//go:embed") {
+						t.Errorf("%s: %s: an embedded file is outside the source digest", p, c.Text)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestEveryImportOfTheM8PackagesIsDigestedOrNamed (C-F2): every package of this module that a non-test file of an M8 package
+// imports is itself in m8Packages, or named in m8OutOfScope with its reason; an entry of m8OutOfScope that nothing imports fails too.
+func TestEveryImportOfTheM8PackagesIsDigestedOrNamed(t *testing.T) {
+	const module = "github.com/startxfr/lsn-operator/"
+	in := map[string]bool{"internal/controller": true}
+	for _, dir := range m8Packages[1:] {
+		in["internal/"+filepath.Base(dir)] = true
+	}
+	seen := map[string]bool{}
+	for _, dir := range m8Packages {
+		for p, f := range m8Parse(t, dir) {
+			for _, imp := range f.Imports {
+				path, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasPrefix(path, module) {
+					continue
+				}
+				rel := strings.TrimPrefix(path, module)
+				seen[rel] = true
+				if _, named := m8OutOfScope[rel]; !in[rel] && !named {
+					t.Errorf("%s imports %s, which is neither digested (m8Packages) nor named in m8OutOfScope with its reason", p, rel)
+				}
+			}
+		}
+	}
+	for rel := range m8OutOfScope {
+		if !seen[rel] {
+			t.Errorf("m8OutOfScope names %s, which no M8 package imports", rel)
+		}
+	}
 }
 
 // TestEveryLiteralOfTheOperatorSourceIsInADigest (M8): every declaration of the non-test sources that holds a string literal has its

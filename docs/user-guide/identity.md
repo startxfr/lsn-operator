@@ -813,11 +813,13 @@ Then, on the Keycloak that the platform names now, at its own URL, with an admin
   without `--dry-run=server`), and the initial admin of `<name>-keycloak-initial-admin` disabled there with an admin of your own on
   this Keycloak, through the console of an admin that works (**The console**). For that initial admin, read only its user name:
   `KUBERC=off command kubectl -n <namespace> get secret <name>-keycloak-initial-admin --allow-missing-template-keys=true -o jsonpath='{.data.username}' | base64 -d | cat -vet; echo`
-  (never `-o yaml` or `-o json`), and find that user in the master realm. If that user carries the attribute `is_temporary_admin`
-  (console, master, Users, the user, Attributes), disable it in any case: it is the temporary admin that Keycloak made (ADR-0025
-  D3); tell whoever may use it. If not, or you cannot tell: never disable that user; while its credentials log in, the operator uses
-  them at its next pass and runs the step, and no step here prevents it: tell that user's owner now, who decides (a new password for
-  that user stops it), and the owners of d; keep the mark and stop there (a residual, named for that owner). On a Keycloak that the
+  (never `-o yaml` or `-o json`), and find that user in the master realm. If that user carries the attribute
+  `is_temporary_admin` (console, master, Users, the user, Attributes) and its user name is `temp-admin`, compared without case
+  (the name that the Keycloak operator gives the initial admin; lsn-operator sets no bootstrapAdmin), it is the operator's
+  temporary admin (ADR-0025 D3): disable it in any case, and tell whoever may use it. If not, or you cannot tell (no attribute
+  shown, another name, an initial admin made before Keycloak 26): never disable that user; while its credentials log in, the
+  operator uses them at its next pass and runs the step, and no step here prevents it: tell that user's owner now, who decides
+  (a new password for that user stops it), and the owners of d; keep the mark and stop there (a residual, named for that owner). On a Keycloak that the
   operator
   runs, if no admin
   works, keep the mark, give no admin, tell the owners and stop. Do not switch a platform to that Keycloak. Stopping every node
@@ -1075,7 +1077,13 @@ new database gets its new initial admin disabled too.
   platforms of the same name would take the secret back from each other at every pass): `IdentityReady` is `False` and names the
   causes and the one way out. A client refused as gone or disabled, or half made, that stays refused gets the order to delete the
   Secret first from its second pass on: the operator marks it with the annotation `lasuite.startx.fr/client-refused` on the Secret
-  of the client, which only chooses that text, is safe to remove, and may come back with a restore of the Secret.
+  of the client, which only chooses that text, is safe to remove, and may come back with a restore of the Secret. If you did not delete or disable that client, ask who did: if
+  it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; an admin that the operator holds
+  enables it again when Keycloak answers: take it out first (on a Keycloak that the operator runs: as in step d of **The step of
+  `v0.5` on a former Keycloak**; on an external one: delete this platform's Secret `<adminSecretRef>`, dry run first; if a
+  GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync); if it cannot be
+  taken out (an initial admin that you may not disable, step d), the next answered pass enables it again with that admin: tell
+  the owner of the revocation and that user's owner, who decides (a new password for that user stops it).
 
   First rule out a platform of the same name on this Keycloak. With a platform of the same name on this Keycloak, or when you cannot
   tell, the way out moves
@@ -1196,9 +1204,9 @@ new database gets its new initial admin disabled too.
   is stripped), first the way out (delete the Secret, give an admin;
   `IdentityReady` then says that the client was bootstrapped but
   cannot log in), and only then enable the user with `kcadm.sh update users/<user-id> -r master -s enabled=true --config <path>`.
-  If it is neither a revocation nor a stop, enable it
-  (never the user
-  of the client `lsn-operator` of `v0.5`: **A client of `v0.5` that waits**).
+  If it is neither a revocation nor a stop, enable it (never the user of the client `lsn-operator` of `v0.5`: **A client of `v0.5`
+  that waits**) only once no admin of the operator logs in (step d with no residual); while one may, keep it as it is, tell the
+  owners and stop there.
 
   A bearer-only client that kept a secret gets 400 `invalid_client` ("Bearer-only not allowed"), and the operator says that it
   cannot log in (one whose secret Keycloak cleared gets `unauthorized_client`: the bearer-only step above). If you did not make it
@@ -1206,8 +1214,8 @@ new database gets its new initial admin disabled too.
   there; a revocation is lifted only by whoever made it, or on their word; if not: on a Keycloak that the operator runs, while
   another platform may log in with a tagged `lsn-operator` there, or you cannot tell, or
   while step d of **The
-  step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the operator no admin (step d), set
-  `bearerOnly=false` only. Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external
+  step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the operator no admin (step d), set `bearerOnly=false` only once no admin of the operator logs in
+  (step d with no residual); while one may, keep it as it is, tell the owners and stop there. Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external
   one, nothing is
   stripped), after a revocation, whoever made it, or on their word: first the way out (the realign clears the kept secret while
   the client is still bearer-only), then
@@ -1245,8 +1253,10 @@ new database gets its new initial admin disabled too.
   it runs:
   any bootstrap-admin Secret (delete that Secret; disable or delete that admin in Keycloak only if you made it for this platform
   (**A new bootstrap**); otherwise tell its owner), and the initial admin as in step d of **The step of `v0.5` on a former
-  Keycloak** (read only its user name; disable it only if it carries `is_temporary_admin`; otherwise never disable it: tell that
-  user's owner)); then regenerate the secret of the client in Keycloak (under a secret rotation policy, also invalidate the
+  Keycloak** (read only its user name; disable it only if it carries `is_temporary_admin` and is named `temp-admin`; otherwise never disable
+  it: tell that user's owner)); while an admin that you could not disable may log in (the residual of step d), or under the
+  doubt of step d, never delete the Secret `<name>-keycloak-operator-client` (a pass would bootstrap with it and run the step):
+  the stop then needs that user's owner (a new password for that user); then regenerate the secret of the client in Keycloak (under a secret rotation policy, also invalidate the
   rotated secret: Console, Credentials, Invalidate, or
   `kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or disable its service-account user
   (`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only after that, if at
