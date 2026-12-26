@@ -10,6 +10,7 @@ package controller
 // Adapted anchor, by lsn-main's S1 ruling on 55ee97a5: the setup check reads "the roles of lsn-operator: find the client " (the
 // copyRoles lookup path; tightened by lsn-security) for "of the role mappings", which the 512-byte bound of the error chain
 // (e1b6a9a5) cuts off at the longest names; the assertion on the whole externalNextPass is unchanged.
+// Added: the check that the URL is capped (S1), which mutant C47-S1 of the fold showed missing.
 
 // Reviewer B, round 31 (55ee97a5, Q2 lengths): the failure note of an external Keycloak as reconcileExternalKeycloak writes it, at the
 // longest URL that the CRD takes and the longest answer that the step of v0.5 can carry. Fake data only (example.org, fake-* names).
@@ -94,6 +95,10 @@ func TestRevB31TheExternalFailureNoteOfTheLongestAnswerAsWritten(t *testing.T) {
 		t.Fatalf("setup: not the note of the step with the lookup's answer: %+v", c)
 	}
 	t.Logf("IdentityReady: %d of %d bytes; ends with %q", len(c.Message), maxConditionMessage, c.Message[max(0, len(c.Message)-120):])
+	// Added (S1 of lsn-main's verdict on 55ee97a5, mutant C47-S1 survived without it): the URL is written capped, never whole.
+	if strings.Contains(c.Message, url) || !strings.Contains(c.Message, capText(url)) {
+		t.Errorf("the URL of 2048 bytes is not capped in IdentityReady")
+	}
 	if !strings.HasSuffix(c.Message, externalNextPass) {
 		lost := ""
 		for i := range externalNextPass {
