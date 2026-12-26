@@ -346,7 +346,8 @@ func (l realmLook) held(names []string) []string {
 func (r *SuiteReconciler) leaveOrLook(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, look realmLook,
 	names []string, reason, why string) error {
 	held := look.held(names)
-	r.notChecked(ctx, s, slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(held, n) }), why)
+	r.notCheckedFor(ctx, s, slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(held, n) }), why,
+		reason)
 	if len(held) == 0 {
 		return nil
 	}
@@ -355,12 +356,27 @@ func (r *SuiteReconciler) leaveOrLook(ctx context.Context, s *lasuitev1alpha1.Su
 
 // notChecked is the Warning for the realms that only the spec of a deleted Suite names and that the operator could not look at.
 func (r *SuiteReconciler) notChecked(ctx context.Context, s *lasuitev1alpha1.Suite, names []string, why string) {
+	r.notCheckedFor(ctx, s, names, why, "")
+}
+
+// residualElsewhere is what the Warnings of a deleted Suite say of realms recorded on another Keycloak: a residual for the owner of
+// that Keycloak, never a step through a former URL (the user's decision of 2026-12-26; SH2 of lsn-security's addendum 1 on 7fb78708).
+const residualElsewhere = "their clients there are a residual for the owner of that Keycloak, nothing through a former URL " +
+	"(identity.md, Cleaning up by hand)"
+
+// notCheckedFor is notChecked for the realms of a residual of reason: on another Keycloak (RecordMismatch) it names the residual,
+// never a revoke by hand.
+func (r *SuiteReconciler) notCheckedFor(ctx context.Context, s *lasuitev1alpha1.Suite, names []string, why, reason string) {
 	if len(names) == 0 {
 		return
 	}
 	logf.FromContext(ctx).Info("a realm that only the spec of a deleted Suite names is not looked at", "realms", names, "why", why)
-	r.warn(s, "IdentityNotChecked", "the operator could not look at the realms %s that only the spec of this Suite names (%s): "+
-		"revoke its clients there by hand, if any (identity.md)", cappedNames(names), why)
+	act := "revoke its clients there by hand, if any (identity.md)"
+	if reason == residualRecordMismatch {
+		act = residualElsewhere
+	}
+	r.warn(s, "IdentityNotChecked", "the operator could not look at the realms %s that only the spec of this Suite names (%s): %s",
+		cappedNames(names), why, act)
 }
 
 // cleanupBounded tells whether a Suite whose namespace goes away stops waiting for Keycloak: the bound counts from the later of the
@@ -589,9 +605,17 @@ func (r *SuiteReconciler) realmUsers(ctx context.Context, s *lasuitev1alpha1.Sui
 // that what is left is never forgotten.
 func (r *SuiteReconciler) leaveResiduals(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 	left []residual, why string) error {
-	r.warn(s, "IdentityLeftInKeycloak", "the operator does not clean up all the clients of this Suite in the realms %s (%s): they "+
-		"are recorded in status.identityResiduals of SuitePlatform %s; revoke them by hand (identity.md)",
-		cappedNames(residualRealms(left)), why, sp.Name)
+	if !slices.ContainsFunc(left, func(x residual) bool { return x.reason != residualRecordMismatch }) {
+		// The residual before the name of the platform, which the Suite names too: at the longest names, the cap of an event note
+		// cuts that name, never the residual (SH2 of lsn-security's addendum 1 on 7fb78708).
+		r.warn(s, "IdentityLeftInKeycloak", "the operator does not clean up all the clients of this Suite in the realms %s (%s): "+
+			"%s; they are recorded in status.identityResiduals of SuitePlatform %s", cappedNames(residualRealms(left)), why,
+			residualElsewhere, sp.Name)
+	} else {
+		r.warn(s, "IdentityLeftInKeycloak", "the operator does not clean up all the clients of this Suite in the realms %s (%s): they "+
+			"are recorded in status.identityResiduals of SuitePlatform %s; revoke them by hand (identity.md)",
+			cappedNames(residualRealms(left)), why, sp.Name)
+	}
 	return r.recordResiduals(ctx, s, sp, left)
 }
 

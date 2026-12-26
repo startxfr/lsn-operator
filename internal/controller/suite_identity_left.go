@@ -836,8 +836,9 @@ func keptElsewhere(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) 
 	}
 	c.Message = strings.Replace(c.Message, "they are revoked when the Suite is deleted", "they are on a Keycloak that "+
 		"SuitePlatform "+sp.Name+" no longer names: the operator no longer checks them, and when the Suite is deleted they are "+
-		"an entry RecordMismatch of the platform, a residual for the owner of that Keycloak, nothing through a former URL "+
-		"(identity.md, Cleaning up by hand)", 1)
+		"an entry RecordMismatch of the platform, a residual for the owner of that Keycloak, nothing through a former URL; on the "+
+		"Keycloak that it names now, step c when steps d and c allow (identity.md, Cleaning up by hand, and The step of v0.5 on a "+
+		"former Keycloak)", 1)
 }
 
 // setLeftoverFrom sets IdentityLeftover from what the revocation found in each realm: a failure first, then a realm that cannot be

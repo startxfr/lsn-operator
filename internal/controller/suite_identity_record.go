@@ -54,8 +54,8 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 			"formerKey", rec.Endpoint, "formerPlatformUID", rec.PlatformUID)
 		if left := unrevokedRealms(rec, inUse); len(left) > 0 {
 			// The realm recorded now, under another key, is still in use: the same Keycloak under another URL, or another Keycloak
-			// that still holds its clients. It gets an entry of its own, which never says to remove its clients by hand (S5 of
-			// lsn-main's review of 11fc4df1, lsn-main's decision); the other realms are RecordMismatch.
+			// that still holds its clients. It gets an entry of its own, EndpointChanged; the other realms are RecordMismatch. Both
+			// name the residual of the other Keycloak for its owner, nothing through a former URL (the user's decision of 2026-12-26).
 			entries := allBecause(left, residualRecordMismatch)
 			mismatched := make([]string, 0, len(left))
 			changed := false
@@ -167,5 +167,5 @@ const recordReplacedWarning = "realms %s were recorded on another Keycloak than 
 // longest names.
 const endpointChangedWarning = "realm %s, SuitePlatform %s: the Keycloak URL or key differs from the Suite record. The clients of " +
 	"this Suite in this realm of the former Keycloak are a residual for its owner: nothing through a former URL. On this Keycloak, " +
-	"give lsn-operator-<platform> a new secret when step c of identity.md, The step of v0.5 on a former Keycloak, applies; then " +
+	"give lsn-operator-<platform> a new secret when steps d and c of identity.md, The step of v0.5 on a former Keycloak, allow; then " +
 	"drop EndpointChanged in status.identityResiduals"

@@ -41,13 +41,15 @@ func TestEverySecretCommandTurnsTheKubercOff(t *testing.T) {
 	raw := strings.ReplaceAll(identityDoc(t), "\\\n", " ")
 	// kubectl at the start of a line or of a code span too, then a separate check of what comes before it on its line (X9 of lsn-main's
 	// addendum 2 on d11615fd: a span that began with a bare kubectl had a backtick before it, which the former regex never matched).
-	// Any flags between kubectl and the verb, and every verb that reads or writes a Secret (T6 of lsn-main's verdict on 85ea908a).
-	cmd := regexp.MustCompile("(?m)(^|[\\s`])kubectl\\b[^`\\n]*?\\b(get|delete|create|annotate|edit|patch|replace|label)\\s+secrets?\\b")
+	// Any flags between kubectl and the verb, and every verb that reads or writes a Secret (T6 of lsn-main's verdict on 85ea908a);
+	// flags between the verb and the kind, a list of kinds (configmap,secret), and oc too (N6 of lsn-security's addendum 1 on 7fb78708).
+	cmd := regexp.MustCompile("(?m)(^|[\\s`])(kubectl|oc)\\b[^`\\n]*?\\b(get|delete|create|annotate|edit|patch|replace|label)\\s" +
+		"(?:-[^\\s`]*\\s+(?:[^-\\s`][^\\s`]*\\s+)?)*(?:[a-z.]+,)*secrets?\\b")
 	n := 0
 	for _, loc := range cmd.FindAllStringIndex(raw, -1) {
 		n++
 		start := loc[0]
-		if raw[start] != 'k' {
+		if raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\n' || raw[start] == '`' {
 			start++ // the blank or the backtick before kubectl
 		}
 		line := raw[strings.LastIndex(raw[:start], "\n")+1 : start]
@@ -57,8 +59,8 @@ func TestEverySecretCommandTurnsTheKubercOff(t *testing.T) {
 	}
 	// The real count, on purpose: a command on a Secret that loses its prefix changes it (X9), and any new command on a Secret in
 	// identity.md must update this count, so that its prefix is checked by a person too.
-	if n != 16 {
-		t.Errorf("%d commands on a Secret, want 16: update this count with the doc", n)
+	if n != 17 {
+		t.Errorf("%d commands on a Secret, want 17: update this count with the doc", n)
 	}
 }
 

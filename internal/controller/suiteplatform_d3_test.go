@@ -971,7 +971,10 @@ func TestAFailedLegacyStepKeepsTheAdmins(t *testing.T) {
 		moved := how == "lookup after the delete"
 		want := "still on the client lsn-operator of the operator v0.5"
 		if moved {
-			want = "is not deleted yet, so the operator keeps the admins of the master realm that it holds"
+			// The delete answered and its check did not: deleted, the admins and the mark kept (R2's NIT of lsn-main's verdict on
+			// 7fb78708; before it, "is not deleted yet"), in the words of N1 of lsn-security's addendum 1 on 7fb78708.
+			want = "answered, but the check after it did not confirm it: the mark stays, so the operator keeps the admins of the " +
+				"master realm that it holds"
 		}
 		if !strings.Contains(note, want) || len(note) > maxConditionMessage {
 			t.Errorf("%s: note %q", how, note)
@@ -3394,9 +3397,14 @@ func TestARefusedRecordedClientAsksToDeleteItsSecretFirst(t *testing.T) {
 		t.Errorf("first pass: why %q, annotations %v", first, d.annotations())
 	}
 	why, _ := d.pass()
+	// On a Keycloak that the operator runs, step d comes before the delete order (H3 of lsn-main's verdict on 7fb78708, its ruling on
+	// bdba4502).
 	order := strings.Index(why, "the client lsn-operator-dev stays refused as gone or disabled, or half made: if you did not delete "+
-		"or disable it, ask who did; then delete the Secret lasuite-dev/dev-keycloak-operator-client first, for a new random secret, "+
-		"with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin) (identity.md, A new bootstrap); ")
+		"or disable it, ask who did; on a Keycloak that the operator runs, while another platform may log in with a tagged "+
+		"lsn-operator here, or you cannot tell: do not delete that Secret and give the operator no admin (identity.md, The step of "+
+		"v0.5 on a former Keycloak, step d); otherwise, delete the Secret lasuite-dev/dev-keycloak-operator-client first, for a "+
+		"new random secret, with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin) (identity.md, A "+
+		"new bootstrap); ")
 	give := strings.Index(why, "give an admin of the master realm")
 	if order != 0 || give < order {
 		t.Errorf("second pass: why %q", why)

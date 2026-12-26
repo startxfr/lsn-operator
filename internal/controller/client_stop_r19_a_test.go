@@ -341,8 +341,10 @@ func TestR19AfterAKeptForeignMarkGoesSomeTextNamesThisLsnOperator(t *testing.T) 
 	later := strings.Join(append(append(append([]string{}, w2...), n2[0]), append(w3, n3...)...), " | ")
 	// Anchors adapted to the user's decision of 2026-12-26: step e of the note and of identity.md.
 	said := strings.Contains(n2[0], "then the client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)") &&
-		strings.Contains(docText(t), "- **e.** Then the client `lsn-operator` of `v0.5` on this Keycloak: **The client of `v0.5` by "+
-			"hand**.")
+		strings.Contains(docText(t), "- **e.** Only once c is done, never while d keeps the mark: on a Keycloak that the operator "+
+			"runs, its check runs the step of the client of `v0.5` at the pass where an admin is about to go (the event "+
+			"`LegacyClientStepRan` says it); on an external Keycloak, **The client of `v0.5` by hand**, from its role grant on (c was "+
+			"its new bootstrap).")
 	if live && !said {
 		t.Errorf("lsn-operator of this Keycloak still logs in (live %v) and only the pass of the move said it (%q); later: %q", live,
 			n1[0], later)

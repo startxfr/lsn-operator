@@ -57,7 +57,9 @@ func (r *SuitePlatformReconciler) setIdentityLeftovers(ctx context.Context, sp *
 		}
 		msg += fmt.Sprintf("deleted Suites left clients in Keycloak: %d entries in status.identityResiduals; on the Keycloak "+
 			"that the platform names now, revoke them by hand, then remove them; an entry RecordMismatch is a residual for the "+
-			"owner of that other Keycloak, nothing through a former URL (identity.md, Cleaning up by hand)", left)
+			"owner of that other Keycloak, nothing through a former URL: remove it once its residual is noted for the owner of that "+
+			"other Keycloak; on this Keycloak, step c when steps d and c allow (identity.md, Cleaning up by hand, and The step of "+
+			"v0.5 on a former Keycloak)", left)
 	}
 	if changed > 0 {
 		if msg != "" {

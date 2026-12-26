@@ -314,8 +314,8 @@ func (r *SuiteReconciler) lookOnlyUnlessOurs(ctx context.Context, admin keycloak
 // recordBeforeCreate records the realm of a Suite, and writes that record, before the realm is made (S3 of lsn-main's review of
 // 11fc4df1): it tells whether the realm may be made. When a confirmed 404 says that the realm is not on this Keycloak (present
 // false), a former record of another key gives RecordMismatch for it, not EndpointChanged (S-g of lsn-security's review of
-// 72625407); a 404 that cannot be confirmed gives EndpointChanged, whose Warning asks to revoke by hand only on another
-// Keycloak (F2 of its review of d8d13f21). A full record records nothing, and then no realm is made (S-f).
+// 72625407); a 404 that cannot be confirmed gives EndpointChanged, whose Warning names the residual of the other Keycloak for its
+// owner, nothing through a former URL (F2 of its review of d8d13f21, the user's decision of 2026-12-26). A full record records nothing, and then no realm is made (S-f).
 func (r *SuiteReconciler) recordBeforeCreate(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 	name string, present bool) (bool, error) {
 	if err := r.recordRealm(ctx, s, sp, name, present); err != nil {

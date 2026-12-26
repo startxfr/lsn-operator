@@ -26,14 +26,15 @@ import (
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 )
 
-// TestRevA23TheEndpointWarningCarriesTheRedirectRule (MUST C in the operator text): EndpointChanged in identity.md now says that "a
+// TestRevA23TheEndpointWarningNamesStepCAndTheResidual, renamed from TestRevA23TheEndpointWarningCarriesTheRedirectRule (lsn-main's
+// NIT on 7fb78708; its text spec is adapted below). Its first form (MUST C in the operator text): EndpointChanged in identity.md now says that "a
 // redirect from the former URL to the new one counts only with records of one server renamed". The Warning IdentityEndpointChanged,
 // which sends a person there, still says "Same Keycloak only if the new key shows on the former URL and your records show no copy, no
 // moved host or proxy: do nothing but drop EndpointChanged". A browser or a curl that follows a redirect shows the new key on the
 // former URL; a new Keycloak behind a redirect (records of another server, no copy) or a copy whose records are missing reads as Same:
 // the entry goes, and the former server keeps its clients. The Warning has 22 bytes left at the longest names: "no moved host, proxy or
 // redirect" fits.
-func TestRevA23TheEndpointWarningCarriesTheRedirectRule(t *testing.T) {
+func TestRevA23TheEndpointWarningNamesStepCAndTheResidual(t *testing.T) {
 	// Adapted to the user's decision of 2026-12-26 (no tell-apart, no redirect rule left): the Warning names step c, the new secret,
 	// and "nothing through a former URL" (lsn-main's ruling on this spec).
 	for _, want := range []string{"new secret", "nothing through a former URL"} {

@@ -223,8 +223,10 @@ func TestTheSwitchSentenceKeepsTheStepOfV05(t *testing.T) {
 	// with a tagged lsn-operator (P1 of lsn-security on the user's decision of 2026-12-26); then the switch and step c on the new
 	// Keycloak; what the former Keycloak holds stays there, a residual for its owner.
 	first := strings.Index(sentence, "legacy-client-pending")
-	switched := strings.Index(sentence, "after a copy or when you cannot rule one out: while a platform other than this one may log in "+
-		"with a tagged `lsn-operator` there, or you cannot tell, give the operator no admin (**A new bootstrap**) and do not do c")
+	switched := strings.Index(sentence, "On a Keycloak that the operator runs: while a platform other than this one, of any cluster "+
+		"and through any address (its Route or Ingress, a gateway in front of them, or a copy of its data), may log in with a tagged "+
+		"`lsn-operator` there, or you cannot tell, give the operator no admin (no bootstrap-admin Secret, and the initial admin of "+
+		"`<name>-keycloak-initial-admin` disabled: step d of **The step of `v0.5` on a former Keycloak**) and do not do its step c")
 	del := strings.Index(sentence, "Then switch the platform, then follow **The step of `v0.5` on a former Keycloak** on the new "+
 		"Keycloak: its step c deletes the Secret `<name>-keycloak-operator-client`")
 	after := strings.Index(sentence, "What the former Keycloak holds stays there, as the residuals of that section, for its owner:")

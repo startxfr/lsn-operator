@@ -91,7 +91,7 @@ func TestTheTextsOfTheStepOfD3AreFixed(t *testing.T) {
 		"by a blank or a control character): the move copies no role and deletes nothing; on this Keycloak, which the operator " +
 		"runs, its check runs the step for the lsn-operator of the operator v0.5 only on one that v0.5 made (tagged), at a pass " +
 		"where an admin is about to go, with no mark of another Keycloak, with an admin that works, and unless another platform " +
-		"uses this Keycloak (identity.md, The client of v0.5 by hand)"; otherLegacyNoteFor(managed) != want {
+		"of this cluster names the same Admin URL (identity.md, The client of v0.5 by hand)"; otherLegacyNoteFor(managed) != want {
 		t.Errorf("otherLegacyNoteFor managed: %q", otherLegacyNoteFor(managed))
 	}
 	if want := "if this platform used another Keycloak before, what it holds there is a residual for its owner, nothing through a " +
@@ -240,7 +240,8 @@ func TestAStepOfD3OutsideAMoveSaysItRan(t *testing.T) {
 		}
 	}
 	if want := "the operator copied the roles of the client lsn-operator of the operator v0.5 that it may take over to " +
-		"lsn-operator-dev, then deleted that client, in this pass (identity.md, The initial admin of a managed Keycloak)"; stepRanNote("lsn-operator-dev") != want {
+		"lsn-operator-dev, then deleted that client, in this pass (identity.md, The initial admin of a managed Keycloak, whose step " +
+		"of the client of v0.5 holds for an external Keycloak too)"; stepRanNote("lsn-operator-dev") != want {
 		t.Errorf("stepRanNote: %q", stepRanNote("lsn-operator-dev"))
 	}
 }

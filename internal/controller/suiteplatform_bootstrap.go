@@ -167,14 +167,35 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 // client is checked by hand (T1 of lsn-main's list on 94727a8b).
 func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, creds *corev1.Secret, own keycloak.ClientCredentials) string {
 	secret := sp.Spec.Namespace + "/" + identity.OperatorClientSecretName(sp.Name)
+	gate, del := stepDGate(t, creds), "then delete"
+	if gate != "" {
+		del = "delete" // after "otherwise, " (lsn-main's NIT on 7fb78708)
+	}
 	order := "the client " + capText(own.ClientID) + " stays refused as gone or disabled, or half made: if you did not delete or " +
-		"disable it, ask who did; then delete the Secret " + secret + " first, for a new random secret, " + adminClause(t)
+		"disable it, ask who did; " + gate + del + " the Secret " + secret + " first, for a new random secret, " + adminClause(t)
 	if t.givenSecret == "" {
 		order += " (identity.md, A refused client)"
 	} else {
 		order += " (identity.md, A new bootstrap)"
 	}
 	return order + legacyClause(t, creds) + "; "
+}
+
+// stepDGate is step d before any delete order of the Secret of the client, on every Keycloak that the operator runs: the delete and the
+// admin that it asks for would let the next pass run the step of the client of v0.5 on any tagged lsn-operator there, which the
+// operator cannot see without an admin; with a mark, the delete would drop it too (H3 of lsn-main's verdict on 7fb78708, and its
+// ruling on bdba4502). An external Keycloak gets nothing: the operator runs no check of D3 there.
+func stepDGate(t bootstrapTarget, creds *corev1.Secret) string {
+	if t.givenSecret == "" {
+		return ""
+	}
+	keep := ""
+	if creds.Annotations[annotationLegacyPending] != "" {
+		keep = "keep the mark: "
+	}
+	return "on a Keycloak that the operator runs, while another platform may log in with a tagged " + identity.LegacyOperatorClientID +
+		" here, or you cannot tell: " + keep + "do not delete that Secret and give the operator no admin (identity.md, The step of " +
+		"v0.5 on a former Keycloak, step d); otherwise, "
 }
 
 // adminClause names the admin that the way out of a refused client needs: on an external Keycloak (no given admin), the admin of
@@ -218,7 +239,8 @@ func legacyClauseOf(t bootstrapTarget, creds *corev1.Secret, named bool) string 
 	}
 	if t.givenSecret != "" {
 		return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do: the " +
-			"operator checks it again after the new bootstrap, unless another platform uses this Keycloak (identity.md, The client " +
+			"operator checks it again after the new bootstrap, unless another platform of this cluster names the same Admin URL " +
+			"(identity.md, The client " +
 			"of v0.5 by hand)"
 	}
 	return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do, and " + del +
@@ -519,10 +541,12 @@ func (r *SuitePlatformReconciler) stepRanEvent(sp *lasuitev1alpha1.SuitePlatform
 // check of D3 or left by a move), so the step was tried; ran, it copied the roles of an lsn-operator and deleted it in this call.
 type stepFacts struct{ found, ran bool }
 
-// stepRanNote says that the step of the client of v0.5 ran in this pass, outside a move.
+// stepRanNote says that the step of the client of v0.5 ran in this pass: the note of a pass outside a move, and the note of the event
+// LegacyClientStepRan in any pass. Its pointer names the section that tells the step, for an external Keycloak too.
 func stepRanNote(own string) string {
 	return "the operator copied the roles of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 that it may " +
-		"take over to " + own + ", then deleted that client, in this pass (identity.md, The initial admin of a managed Keycloak)"
+		"take over to " + own + ", then deleted that client, in this pass (identity.md, The initial admin of a managed Keycloak, " +
+		"whose step of the client of v0.5 holds for an external Keycloak too)"
 }
 
 // finishBootstrapStep is finishBootstrap, and says what the step of the client of v0.5 did in this pass (stepFacts): found, the step
@@ -613,6 +637,12 @@ func (r *SuitePlatformReconciler) finishBootstrapStep(ctx context.Context, sp *l
 			// A note at every pass, never an error of the pass: the rest of the platform (OpenSearch, TLS, the providers) goes on.
 			// The Secret of a given admin and the initial admin stay, the only admins that can delete that client (lsn-main's
 			// rulings on 374d9fdb), and the mark stays until the client is gone.
+			if step.ran {
+				// The delete answered and its check did not: never "not deleted yet" (R2's NIT of lsn-main's verdict on 7fb78708).
+				return joinNotes(append(notes, "the delete of the client "+identity.LegacyOperatorClientID+" of the operator v0.5 "+
+					"answered, but the check after it did not confirm it: the mark stays, so the operator keeps the admins of the "+
+					"master realm that it holds, and the next pass looks again")...), step, nil
+			}
 			return joinNotes(append(notes, legacyNote(ctx, own.ClientID, err))...), step, nil
 		}
 		if err := r.clearOwnMark(ctx, creds, t); err != nil {
@@ -692,11 +722,11 @@ func foreignLegacyNote(mark string) string {
 		markKind(mark) + "), or for this one under another URL or Keycloak resource; the operator does not act on it here, and " +
 		"retires no admin until the mark goes; whoever may write the Secret may write that mark: never take the former Keycloak " +
 		"from it. What a former Keycloak holds is a residual for its owner: nothing through a former URL. On this Keycloak " +
-		"(identity.md, The step of v0.5 on a former Keycloak): note the mark; give " + identity.OperatorClientID("<platform>") +
-		" a new secret by the delete of the Secret of the client of the operator, which drops the mark, never while it names " +
-		identity.LegacyOperatorClientID + "; on a Keycloak that the operator runs, first rule out another platform that may log in " +
-		"with a tagged " + identity.LegacyOperatorClientID + " here, or give the operator no admin and keep the mark; then the " +
-		"client " + identity.LegacyOperatorClientID + " of v0.5 here (identity.md, The client of v0.5 by hand)"
+		"(identity.md, The step of v0.5 on a former Keycloak): note the mark; on a Keycloak that the operator runs, first rule out " +
+		"another platform that may log in with a tagged " + identity.LegacyOperatorClientID + " here, or give the operator no " +
+		"admin and keep the mark; then give " + identity.OperatorClientID("<platform>") + " a new secret by the delete of the " +
+		"Secret of the client of the operator, which drops the mark, never while it names " + identity.LegacyOperatorClientID +
+		"; then the client " + identity.LegacyOperatorClientID + " of v0.5 here (identity.md, The client of v0.5 by hand)"
 }
 
 // markKind is the kind of the Keycloak that a mark names, never its value: "an external one" for a URL marker, "a managed one" else.
@@ -1006,7 +1036,11 @@ func (r *SuitePlatformReconciler) removeLegacyClient(ctx context.Context, sp *la
 	}
 	deleted = delErr == nil
 	if _, err := masterClient(ctx, admin, identity.LegacyOperatorClientID); !errors.Is(err, keycloak.ErrNotFound) {
-		// The delete answered; its check did not: the step ran all the same, and says so (lsn-security's NIT on 85ea908a).
+		// Still listed after its delete: not deleted. A check that gets no answer after a delete that answered: the step ran all
+		// the same, and says so (lsn-security's NIT on 85ea908a).
+		if err == nil {
+			deleted = false
+		}
 		return "", false, deleted, fmt.Errorf("the client %s of the operator v0.5 is still listed after its delete, or cannot be "+
 			"listed", identity.LegacyOperatorClientID)
 	}
@@ -1015,8 +1049,12 @@ func (r *SuitePlatformReconciler) removeLegacyClient(ctx context.Context, sp *la
 		// never as a delete of this call, and with no event (lsn-main's NITs on 85ea908a).
 		logf.FromContext(ctx).Info("copied the roles of the client of the operator v0.5; another writer deleted it first", "client",
 			identity.LegacyOperatorClientID, "roles not taken over", outside)
-		return fmt.Sprintf("the operator copied the roles of the client %s of the operator v0.5 that it may take over to %s; "+
-			"another writer deleted that client first", identity.LegacyOperatorClientID, own), false, false, nil
+		note := fmt.Sprintf("the operator copied the roles of the client %s of the operator v0.5 that it may take over to %s; "+
+			"another writer deleted that client first", identity.LegacyOperatorClientID, own)
+		if outside > 0 {
+			note += fmt.Sprintf(" (%d of its roles were not taken over: they are not the roles of its work, identity.md)", outside)
+		}
+		return note, false, false, nil
 	}
 	logf.FromContext(ctx).Info("deleted the client of the operator v0.5", "client", identity.LegacyOperatorClientID,
 		"roles not taken over", outside)
@@ -1265,15 +1303,17 @@ func moveNotes(t bootstrapTarget, legacy keycloak.ClientCredentials, note string
 // it, on a Keycloak that the operator runs its check does, under its conditions (lsn-main's nits on 6d5953e3 and 3fbec79a). gone: Keycloak
 // said in this pass that lsn-operator is not on this Keycloak, so nothing of it is left to check here.
 func keptForeignNote(t bootstrapTarget, gone bool) string {
-	then := "once you remove that mark, nothing deletes the " + identity.LegacyOperatorClientID + " of this Keycloak: check it " +
+	then := "once step c drops that mark (identity.md, The step of v0.5 on a former Keycloak; on a Keycloak that the operator " +
+		"runs, only after its step d), nothing deletes the " + identity.LegacyOperatorClientID + " of this Keycloak: check it " +
 		"by hand (identity.md, The client of v0.5 by hand)"
 	switch {
 	case gone:
 		then = "the " + identity.LegacyOperatorClientID + " of this Keycloak is gone (above)"
 	case t.givenSecret != "":
-		then = "once you remove that mark, the check of the operator runs the step for the " + identity.LegacyOperatorClientID +
+		then = "once step c drops that mark (identity.md, The step of v0.5 on a former Keycloak; on a Keycloak that the operator " +
+			"runs, only after its step d), the check of the operator runs the step for the " + identity.LegacyOperatorClientID +
 			" of this Keycloak only on one that v0.5 made (tagged), at a pass where an admin is about to go, with an admin that " +
-			"works, and unless another platform uses this Keycloak"
+			"works, and unless another platform of this cluster names the same Admin URL"
 	}
 	return "the move keeps the mark of another Keycloak on the Secret of the client of the operator, and does not run the step of " +
 		"the client " + identity.LegacyOperatorClientID + " of the operator v0.5 here; " + then
@@ -1310,7 +1350,7 @@ func otherLegacyNoteFor(t bootstrapTarget) string {
 		"id differs, if only by a blank or a control character): the move copies no role and deletes nothing; on this Keycloak, " +
 		"which the operator runs, its check runs the step for the " + identity.LegacyOperatorClientID + " of the operator v0.5 only " +
 		"on one that v0.5 made (tagged), at a pass where an admin is about to go, with no mark of another Keycloak, with an admin " +
-		"that works, and unless another platform uses this Keycloak (identity.md, The client of v0.5 by hand)"
+		"that works, and unless another platform of this cluster names the same Admin URL (identity.md, The client of v0.5 by hand)"
 }
 
 // d3RanNote says, in the pass of a move from a client that is not lsn-operator, or from an lsn-operator that Keycloak said is gone,

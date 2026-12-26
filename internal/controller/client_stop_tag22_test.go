@@ -210,12 +210,13 @@ func TestTheMoveNotesSayWhatComesNext(t *testing.T) {
 	external, managed := keptForeignNote(testTarget(), false), keptForeignNote(managedTarget, false)
 	gone := keptForeignNote(managedTarget, true)
 	for name, c := range map[string]struct{ note, want string }{
-		"external": {external, "once you remove that mark, nothing deletes the lsn-operator of this Keycloak: check it by hand " +
-			"(identity.md, The client of v0.5 by hand)"},
+		// The mark goes through step c only (H3 of lsn-main's verdict on 7fb78708).
+		"external": {external, "once step c drops that mark (identity.md, The step of v0.5 on a former Keycloak; on a Keycloak that the operator runs, only after its step d), nothing deletes the lsn-operator of this Keycloak: " +
+			"check it by hand (identity.md, The client of v0.5 by hand)"},
 		// The conditions of the check (lsn-main's nit on 3fbec79a).
-		"managed": {managed, "once you remove that mark, the check of the operator runs the step for the lsn-operator of this " +
-			"Keycloak only on one that v0.5 made (tagged), at a pass where an admin is about to go, with an admin that works, and " +
-			"unless another platform uses this Keycloak"},
+		"managed": {managed, "once step c drops that mark (identity.md, The step of v0.5 on a former Keycloak; on a Keycloak that the operator runs, only after its step d), the check of the operator runs the step for the " +
+			"lsn-operator of this Keycloak only on one that v0.5 made (tagged), at a pass where an admin is about to go, with an " +
+			"admin that works, and unless another platform of this cluster names the same Admin URL"},
 		// Keycloak said that lsn-operator is gone: nothing of it to check here (lsn-main's nit on 3fbec79a).
 		"gone": {gone, "; the lsn-operator of this Keycloak is gone (above)"},
 	} {
@@ -252,7 +253,8 @@ func TestTheTag22DocSentences(t *testing.T) {
 	text := strings.Join(strings.Fields(identityDoc(t)), " ")
 	for _, want := range []string{
 		// Its copied lsn-operator is now step 2 of the copy, before the delete of the Secret (H4 of lsn-main's verdict on 4c1b6cdb).
-		"The client of each other platform still on this Keycloak, of this cluster or of another, gets only the",
+		"The client of each other platform still on this Keycloak, of this cluster or of another, gets, after you tell its owner, " +
+			"only the",
 		"copies nothing and leaves no mark",
 		"(refused as gone, not found, then found by the next lookup of the same pass: by then `lsn-operator-<platform>` is made, " +
 			"with a random secret that is not stored, and the next bootstrap writes another)",

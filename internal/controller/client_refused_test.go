@@ -774,7 +774,7 @@ func TestTheLongestUnauthorizedReasonKeepsTheV05Clause(t *testing.T) {
 		"managed":  unauthorizedWhy(t, dnsName253(), ns, ""),
 		"external": unauthorizedWhy(t, dnsName253(), ns, dnsName253()),
 	} {
-		want := "the operator checks it again after the new bootstrap, unless another platform uses this Keycloak"
+		want := "the operator checks it again after the new bootstrap, unless another platform of this cluster names the same Admin URL"
 		if name == "external" {
 			want = "check by hand that that client is gone"
 		}

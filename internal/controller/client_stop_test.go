@@ -295,11 +295,11 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				c.kind+", or for this one under another URL or Keycloak resource; the operator does not act on it here, and "+
 				"retires no admin until the mark goes; whoever may write the Secret may write that mark: never take the "+
 				"former Keycloak from it. What a former Keycloak holds is a residual for its owner: nothing through a "+
-				"former URL. On this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; give "+
-				"lsn-operator-<platform> a new secret by the delete of the Secret of the client of the operator, which "+
-				"drops the mark, never while it names lsn-operator; on a Keycloak that the operator runs, first rule out "+
-				"another platform that may log in with a tagged lsn-operator here, or give the operator no admin and keep "+
-				"the mark; then the client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)") {
+				"former URL. On this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; on a "+
+				"Keycloak that the operator runs, first rule out another platform that may log in with a tagged lsn-operator "+
+				"here, or give the operator no admin and keep the mark; then give lsn-operator-<platform> a new secret by the "+
+				"delete of the Secret of the client of the operator, which drops the mark, never while it names "+
+				"lsn-operator; then the client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)") {
 				t.Errorf("%s pass %d: no note: %q", c.kind, i, note)
 			}
 			if strings.Contains(note, "old.example.org") || strings.Contains(note, "fake@") {
