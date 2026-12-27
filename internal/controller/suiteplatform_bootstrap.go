@@ -164,8 +164,9 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 //     revocation comes first, as in the second pass: it scopes the pointer, the clause of the mark and the ask that follows (M4 of
 //     lsn-main's verdict on 55ee97a5; a bootstrap enables the client again).
 //   - Neither, on an external Keycloak where the step of the client of v0.5 is still to do (a person removed client-refused, which is
-//     safe, or a client never made): what is wrong, as a statement, then the clause of the mark, which ends on the lever of F1 and
-//     the decision of the owner of that Keycloak; nothing follows the stop, so no join.
+//     safe, or a client never made): the clause of the mark first, which ends on the lever of F1 and the decision of the owner of
+//     that Keycloak, then "; otherwise, " and what is wrong: the why of a bootstrap may hold an act (remove an untagged client, delete
+//     the realm of the check, remove realms), which comes after the lever only (M1 of lsn-main's verdict on 6270e979).
 //   - Else why as it is.
 func refusedPassWhy(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, creds *corev1.Secret, own keycloak.ClientCredentials,
 	refusedBefore, recorded bool, why string) string {
@@ -181,7 +182,7 @@ func refusedPassWhy(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, creds 
 			clause + legacyJoin(clause) + afterMark(t, clause, why)
 	case t.givenSecret == "" && legacyPendingHere(creds, t):
 		clause := legacyClauseOf(t, creds, true)
-		return afterMark(t, clause, why) + clause
+		return strings.TrimPrefix(clause, "; ") + legacyJoin(clause) + afterMark(t, clause, why)
 	}
 	return why
 }

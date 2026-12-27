@@ -1109,7 +1109,7 @@ var m8SourceDigests = m8Table([]struct{ digest, key string }{
 	{"c2160c29b6e5b6e6cfbb290d7d827fcaf6a3cda60e3922843fa1be6d7d5df713", "controller/suiteplatform_bootstrap.go: func pendingWhy"},
 	{"25df5ead5851fec3831a04f4e62d0359063a744973223fd054f83e41c4cdf493", "controller/suiteplatform_bootstrap.go: func refusedClientOrder"},
 	{"d025e0de3ddf7c17057e996a85cf3ddcbf0e933ad42610b1b5f21c00c5726850", "controller/suiteplatform_bootstrap.go: func refusedRevocationStop"},
-	{"bb195d71e57254cbd6aa962a23cb331209884e0b384f3ea68d4635e97f5377cc", "controller/suiteplatform_bootstrap.go: func refusedPassWhy"},
+	{"759df8acd1d4a66ba61016a1a29578afd441b9f58984255b43966d4cee575994", "controller/suiteplatform_bootstrap.go: func refusedPassWhy"},
 	{"0fb7ec39953738698f47db7ea7f2feeeb63735ce0b52fb0247d854d3e6e12cb0", "controller/suiteplatform_bootstrap.go: func rolesOf"},
 	{"fc4e016e71a0c0f5d5c96d1b4a68828c8696227f061350a8460fd7693895b08f", "controller/suiteplatform_bootstrap.go: func rolesWhy"},
 	{"8405078af0d40c2ffe7087190188aee7b659fa213c753dfbd7516bfc9c590477", "controller/suiteplatform_bootstrap.go: func serviceAccounts"},

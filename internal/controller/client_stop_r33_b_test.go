@@ -324,10 +324,13 @@ func TestRevB33TheUntaggedTextOnEveryTargetAndMark(t *testing.T) {
 				}
 				switch {
 				case external && mark == "own" && !refused:
-					// B33-a: neither recorded nor refused, on an external Keycloak with this target's mark: the clause of the mark,
-					// which ends on the lever of F1, follows the untagged text.
-					if !strings.Contains(why, want+"; the step of the client lsn-operator") || !strings.HasSuffix(why, legacyDeleteOnceStop) {
-						t.Errorf("%s: not the untagged text then the stop of the mark: %q", at, why)
+					// B33-a: neither recorded nor refused, on an external Keycloak with this target's mark: the clause of the mark
+					// first, which ends on the lever of F1, then "; otherwise, " and the untagged text (M1 of lsn-main's verdict on
+					// 6270e979: "remove it" after the lever only).
+					if !strings.HasPrefix(why, "the step of the client lsn-operator") ||
+						!strings.Contains(why, legacyDeleteOnceStop+"; otherwise, the master realm has a client ") ||
+						!strings.HasSuffix(why, want) {
+						t.Errorf("%s: not the stop of the mark then the untagged text: %q", at, why)
 					}
 				case !strings.HasSuffix(why, want):
 					t.Errorf("%s: not the text of its target: %q", at, why)

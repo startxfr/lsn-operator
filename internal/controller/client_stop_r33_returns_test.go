@@ -9,7 +9,8 @@ package controller
 // RA33-1 and B33-a of lsn-security's addendum to lsn-main's round-32 verdict: the structural spec with its go/ast tripwire. Every
 // return of bootstrapOperatorClient, and of the functions whose string result becomes its why, is pinned (function, ordinal, digest
 // of the returned expressions) and classified:
-//   (a) on an external target where legacyPendingHere holds, a text that asks for the admin or its restore carries F1's lever;
+//   (a) on an external target where legacyPendingHere holds, a text that asks for the admin or its restore carries F1's lever, with
+//       no act or ask before the first lever (M1 of lsn-main's verdict on 6270e979);
 //   (b) a return while the client is recorded as refused carries refusedRevocationStop(t);
 //   (c) otherwise: not reached under (a) or (b), with its reason.
 // A new or changed return, or a new function of the package that a why calls, fails until it is classified here. The behaviour of
@@ -29,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -84,7 +86,7 @@ var r33Returns = []r33Return{
 	{"bootstrapOperatorClient#12", "825eb3d6e1609968d2d8da3885f05898639f8ba95c52a8d5000061d09ddbe62b", "none", ""},
 	{"refusedPassWhy#1", "b7b0bc6d39a16fe1903428d6846a2004d239e813ce07ca8c520f5d48a536b97b", "a+b", ""},
 	{"refusedPassWhy#2", "6b9ea72a0db4ba4889a23a12c54ec9961a434ad4f81a91ff5128fb7da474d3f9", "a+b", ""},
-	{"refusedPassWhy#3", "f0073d47db6abd1492b504bcd9e6ffba6bc330283a33f7f76e4ff21c6c0bbba4", "a+b", ""},
+	{"refusedPassWhy#3", "40bc01e9e778a8ea651f2baae425e4766fdfc07f9d37a12ce2bbd0a8c0cf55f2", "a+b", ""},
 	{"refusedPassWhy#4", "2be23c585f15e5fd3279d0663036dd9f6e634f4225ef326fc83fb874dbb81a0f", "c", r33NeitherNorOwnMark},
 	{"clientWorks#1", "d0c577d62df426341e2d5acf1a05df6d6ae8fae80e667be05fb849e215be91ec", "c", r33ClientAnswered},
 	{"clientWorks#2", "fa90ae0c2141ea32cf80f5b77c9c277577b9c450e6f586504668a25d02b22686", "none", ""},
@@ -375,13 +377,24 @@ func TestR33EveryWayOutOfARefusedOrMarkedPass(t *testing.T) {
 	t.Logf("texts checked per class: %v", reached)
 }
 
+// r33ActsBeforeTheLever are the acts and asks that no text on an external target with this target's mark may hold before its first
+// lever (M1 of lsn-main's verdict on 6270e979: the class widened to "no act or ask before the first lever"), case folded, as whole
+// words: "its owner renames or removes theirs" (the act of another owner) and "that deletes its Keycloak" (under a "never") are no
+// act of the reader. The delete of the Secret of the client, which may come before the lever, drops the mark, so no step follows it.
+var r33ActsBeforeTheLever = regexp.MustCompile(`\b(remove|deletes it|removes realms|restore|give an admin)\b`)
+
 // r33CheckA is class (a): an ask on an external target with this target's mark carries F1's lever and the decision of the owner of
-// that Keycloak, and no ask follows the stop of the mark.
+// that Keycloak, no act or ask comes before the first lever (by position), and no ask follows the stop of the mark.
 func r33CheckA(t *testing.T, at, why string) {
 	t.Helper()
-	if !strings.Contains(why, "delete this platform's Secret <adminSecretRef>") ||
-		!strings.Contains(why, "only once the owner of that Keycloak decides") {
+	lever := strings.Index(why, "delete this platform's Secret <adminSecretRef>")
+	if lever < 0 || !strings.Contains(why, "only once the owner of that Keycloak decides") {
 		t.Errorf("(a) %s: an ask with no lever of F1: %q", at, why)
+	}
+	if lever >= 0 {
+		if act := r33ActsBeforeTheLever.FindString(revb27Fold(why[:lever])); act != "" {
+			t.Errorf("(a) %s: %q before the first lever: %q", at, act, why)
+		}
 	}
 	if i := strings.LastIndex(why, legacyDeleteOnceStop); i >= 0 {
 		rest := revb27Fold(why[i+len(legacyDeleteOnceStop):])
