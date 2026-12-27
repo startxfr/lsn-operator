@@ -65,8 +65,10 @@ type OIDCClient struct {
 	ClientID string
 	Enabled  bool
 	// Public is false for a confidential client, which has a secret.
-	Public                    bool
-	ServiceAccountsEnabled    bool
+	Public                 bool
+	ServiceAccountsEnabled bool
+	// BearerOnly is read, never written: a bearer-only client is a stop that a person made (Stopped).
+	BearerOnly                bool
 	StandardFlowEnabled       bool
 	DirectAccessGrantsEnabled bool
 	// FrontchannelLogout is the front-channel logout of the client, which the operator
@@ -84,6 +86,16 @@ type OIDCClient struct {
 	// list on 94727a8b).
 	Secret     string
 	Attributes map[string]string
+	// StateUnread is set by a read whose answer lacks enabled, serviceAccountsEnabled, publicClient or bearerOnly: the state of the
+	// client is unknown, which Stopped counts as a stop (fail closed, lsn-main's ruling E' on round 33).
+	StateUnread bool
+}
+
+// Stopped tells a client that a person may have stopped: disabled, its service accounts off, public, bearer-only, or a read that
+// does not say (StateUnread). The operator writes nothing to its own client in that state, on any path (E and E' of lsn-main's
+// ruling on round 33): only the owner of the stop sets it back, in Keycloak.
+func (c *OIDCClient) Stopped() bool {
+	return !c.Enabled || !c.ServiceAccountsEnabled || c.Public || c.BearerOnly || c.StateUnread
 }
 
 // ProtocolMapper is a protocol mapper of a client.
@@ -950,14 +962,16 @@ func (c *client) ListClients(ctx context.Context, realm string) ([]OIDCClient, e
 // listedClient is the part of a client that the operator reads (M2 of lsn-main's review of f684f820): the representation of
 // gocloak holds its authorization settings, whose empty policies would cost hundreds of bytes each.
 type listedClient struct {
-	ID                        *string           `json:"id"`
-	ClientID                  *string           `json:"clientId"`
-	Name                      string            `json:"name"`
-	RootURL                   string            `json:"rootUrl"`
-	BaseURL                   string            `json:"baseUrl"`
-	Enabled                   bool              `json:"enabled"`
-	PublicClient              bool              `json:"publicClient"`
-	ServiceAccountsEnabled    bool              `json:"serviceAccountsEnabled"`
+	ID       *string `json:"id"`
+	ClientID *string `json:"clientId"`
+	Name     string  `json:"name"`
+	RootURL  string  `json:"rootUrl"`
+	BaseURL  string  `json:"baseUrl"`
+	// The four fields of a stop are pointers: a field that the answer lacks is told apart from false (StateUnread).
+	Enabled                   *bool             `json:"enabled"`
+	PublicClient              *bool             `json:"publicClient"`
+	ServiceAccountsEnabled    *bool             `json:"serviceAccountsEnabled"`
+	BearerOnly                *bool             `json:"bearerOnly"`
 	StandardFlowEnabled       bool              `json:"standardFlowEnabled"`
 	DirectAccessGrantsEnabled bool              `json:"directAccessGrantsEnabled"`
 	FrontchannelLogout        bool              `json:"frontchannelLogout"`
@@ -1005,11 +1019,16 @@ func (lc *listedClient) oidc() *OIDCClient {
 		mappers = append(mappers, ProtocolMapper{Name: m.Name, Protocol: m.Protocol, Mapper: m.ProtocolMapper, Config: m.Config})
 	}
 	return &OIDCClient{ID: *lc.ID, ClientID: *lc.ClientID, Name: lc.Name, RootURL: lc.RootURL, BaseURL: lc.BaseURL,
-		Enabled: lc.Enabled, Public: lc.PublicClient, ServiceAccountsEnabled: lc.ServiceAccountsEnabled,
+		Enabled: isTrue(lc.Enabled), Public: isTrue(lc.PublicClient), ServiceAccountsEnabled: isTrue(lc.ServiceAccountsEnabled),
+		BearerOnly:          isTrue(lc.BearerOnly),
+		StateUnread:         lc.Enabled == nil || lc.PublicClient == nil || lc.ServiceAccountsEnabled == nil || lc.BearerOnly == nil,
 		StandardFlowEnabled: lc.StandardFlowEnabled, DirectAccessGrantsEnabled: lc.DirectAccessGrantsEnabled,
 		FrontchannelLogout: lc.FrontchannelLogout, RedirectURIs: lc.RedirectURIs, WebOrigins: lc.WebOrigins,
 		ProtocolMappers: mappers, Attributes: lc.Attributes}
 }
+
+// isTrue is a decoded flag: a missing one is false, as a bool field decodes it.
+func isTrue(b *bool) bool { return b != nil && *b }
 
 // getClients lists the clients of realm, the ones of clientID only when it is set, decoded strictly whatever the Content-Type
 // says: an answer that is not a 200 with a JSON list (a page of a proxy, a 204) is an error, never an empty list (lsn-security's

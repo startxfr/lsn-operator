@@ -101,10 +101,12 @@ var tag30States = map[string]tag30State{
 	"a given Secret that waits":      {admins: true, findErr: keycloak.TransportError("find client", context.DeadlineExceeded)},
 	"a used given Secret that waits": {admins: true, givenUsed: true, findErr: keycloak.TransportError("find client", context.DeadlineExceeded)},
 	"an unused given Secret":         {admins: true},
-	"a refused given admin":          {clientErr: invalidClient(), admins: true, givenRefused: true},
-	"a refused initial admin":        {admins: true, adminErr: wrongPassword()},
-	"the 401 of bootstrap()":         {clientErr: invalidClient(), admins: true, findErr: &keycloak.Error{Op: "find client", Status: 401}},
-	"never bootstrapped":             {fresh: true, clientErr: invalidClient(), admins: true, adminErr: wrongPassword()},
+	// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a client recorded on this target and refused writes nothing,
+	// so the two states that reach bootstrap() are new bootstraps (switched) instead.
+	"a refused given admin":   {switched: true, clientErr: invalidClient(), admins: true, givenRefused: true},
+	"a refused initial admin": {admins: true, adminErr: wrongPassword()},
+	"the 401 of bootstrap()":  {switched: true, clientErr: invalidClient(), admins: true, findErr: &keycloak.Error{Op: "find client", Status: 401}},
+	"never bootstrapped":      {fresh: true, clientErr: invalidClient(), admins: true, adminErr: wrongPassword()},
 	// lsn-main's addendum 1 on 447957c4.
 	"a new bootstrap, no admin":          {switched: true, clientErr: invalidClient()},
 	"a new bootstrap, the admins":        {switched: true, clientErr: invalidClient(), admins: true, initialUser: true},
@@ -121,6 +123,9 @@ var tag30States = map[string]tag30State{
 		adminErr: keycloak.TransportError("log in", context.DeadlineExceeded)},
 	"a retire login with no answer": {admins: true, initialUser: true,
 		adminErr: keycloak.TransportError("log in", context.DeadlineExceeded)},
+	// The record gate (M3 of lsn-main's verdict on 6270e979): a client recorded as refused, an admin that works, nothing written.
+	"the record gate":                 {clientErr: invalidClient(), admins: true},
+	"the record gate, refused before": {clientErr: invalidClient(), admins: true, refused: true},
 }
 
 // tag30Pass runs one pass of the reconcile of the client of the operator and returns its why and its note.

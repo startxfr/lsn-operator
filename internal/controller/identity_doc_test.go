@@ -411,13 +411,14 @@ func TestNoSecretReadPrintsItsValues(t *testing.T) {
 
 // TestARefusedClientHoldsTheWholeRuleOfItsKeep (F4 of lsn-main's verdict on 11809675, condition 3 of its ruling on the managed
 // pointer): the reason of a refused pass on a Keycloak that the operator runs points to identity.md, A refused client, which holds
-// the whole rule of the keep, word for word.
+// the whole rule of the keep, word for word. Re-pinned (E of lsn-main's ruling M3 on 6270e979, its sentence).
 func TestARefusedClientHoldsTheWholeRuleOfItsKeep(t *testing.T) {
 	const keep = "If you did not delete or disable that client, ask who did: if it may be a revocation, or you cannot tell, keep it as " +
-		"it is, tell the owner and stop there; an admin that the operator holds enables it again when Keycloak answers: take it out " +
-		"first (on a Keycloak that the operator runs: as in step d of **The step of `v0.5` on a former Keycloak**; on an external " +
+		"it is, tell the owner and stop there; if it was disabled, the operator never enables it: only its owner does, in Keycloak; if " +
+		"it was deleted, an admin that the operator holds makes it again, with a new secret, when Keycloak answers (to keep it out, " +
+		"disable it instead): take it out first (on a Keycloak that the operator runs: as in step d of **The step of `v0.5` on a former Keycloak**; on an external " +
 		"one: delete this platform's Secret `<adminSecretRef>`, dry run first; if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); if it cannot be taken out (an initial admin that you may not " +
-		"disable, step d), the next answered pass enables it again with that admin: tell the owner of the revocation and that " +
+		"disable, step d), the next answered pass makes it again with that admin: tell the owner of the revocation and that " +
 		"user's owner, who decides (a new password for that user stops it)."
 	section := between(t, strings.Join(strings.Fields(identityDoc(t)), " "), "- **A refused client.**",
 		"First rule out a platform of the same name on this Keycloak")

@@ -304,7 +304,7 @@ func TestRevB32TheUntaggedGateOnBothTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := &SuitePlatformReconciler{NewKeycloakAdmin: func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return f, nil }}
-		why, err := r.bootstrapWith(ctx, sp, tg, f, keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "fake"})
+		why, _, err := r.bootstrapWith(ctx, sp, tg, f, &keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "fake"}, false)
 		if err != nil {
 			t.Fatal(err)
 		}

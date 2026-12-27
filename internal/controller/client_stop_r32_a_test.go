@@ -52,8 +52,8 @@ func TestRevA32TheRemoveOfAnUntaggedClientComesAfterTheStripOfStepD(t *testing.T
 			Enabled: true, Secret: "fake", ServiceAccountsEnabled: true}); err != nil {
 			t.Fatal(err)
 		}
-		why := bootstrap(context.Background(), f, keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "fake"}, "dev",
-			tg.hint(), untaggedGate(tg))
+		why, _, _ := bootstrap(context.Background(), f, &keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "fake"},
+			"dev", tg.hint(), untaggedGate(tg), "", nil)
 		low := strings.ToLower(why)
 		rm := strings.Index(low, "remove it")
 		if rm < 0 || !strings.Contains(low, "did not create") {

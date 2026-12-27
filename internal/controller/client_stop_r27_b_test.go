@@ -390,8 +390,10 @@ func TestRevB27AnUnusedGivenAdminKeptUnderTheDoubtNamesStepD(t *testing.T) {
 	d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
 	why, note2 := d.pass()
 	t.Logf("pass 2: why %q, note %q", why, note2)
-	if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil {
-		t.Errorf("mechanism: the tagged lsn-operator is still there after the pass that used the kept admin")
+	// Adapted and inverted (the record gate, M3 of lsn-main's verdict on 6270e979): the gone client is recorded as refused and the
+	// kept admin makes nothing, so the step does not run on the tagged lsn-operator.
+	if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil || !strings.Contains(why, refusedGateWhy) {
+		t.Errorf("mechanism: the kept admin was used under the record: lsn-operator gone, why %q", why)
 	}
 }
 

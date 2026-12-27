@@ -99,7 +99,8 @@ func TestRevA29TheConsoleLeavesAFirstInstallARouteOrSaysPlainlyThatItHasNone(t *
 // To rotate ("regenerate it in Keycloak and keep this Secret"). Expected: FAILS on 2cf66ab0.
 func TestRevA29UnderTheDoubtABearerOnlyRevocationIsNotUndone(t *testing.T) {
 	text := tag23Doc(t)
-	para := between(t, text, "A bearer-only client that kept a secret gets 400 `invalid_client`", "Disabling or deleting `lsn-operator-<platform>`")
+	// Adapted (M3 of lsn-main's verdict on 6270e979): the paragraph after it now opens on the durable revocation.
+	para := between(t, text, "A bearer-only client that kept a secret gets 400 `invalid_client`", "To revoke a platform's access durably")
 	if !strings.Contains(text, "it may be a revocation by an admin of Keycloak, after a leaked secret for instance") {
 		t.Fatal("setup: the doc no longer says that a bearer-only change may be a revocation")
 	}

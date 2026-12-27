@@ -94,7 +94,9 @@ func markedCreds(mark string) *corev1.Secret {
 // TestARebootstrapKeepsAnEqualMarkForTheStep (SHOULD 6): on an external Keycloak, a Secret that names lsn-operator-dev, gone in
 // Keycloak, with a mark of this target, bootstraps again with the admin of adminSecretRef; the mark is kept through that bootstrap,
 // so the step copies the roles of the tagged lsn-operator and deletes it, then the mark goes. A clear at the bootstrap would skip the
-// step and leave lsn-operator with its roles.
+// step and leave lsn-operator with its roles. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a Secret recorded on
+// this target writes nothing to a gone client, so the bootstrap again is the unrecorded one (bootstrapped on another target), which
+// keeps the mark of this target in the same way.
 func TestARebootstrapKeepsAnEqualMarkForTheStep(t *testing.T) {
 	d := newD3(t)
 	withKeycloak26(d)
@@ -103,7 +105,7 @@ func TestARebootstrapKeepsAnEqualMarkForTheStep(t *testing.T) {
 	tg := testTarget()
 	markedOperatorSecret(t, d, "lsn-operator-dev", "fake-old", tg.marker)
 	s := mustCreds(t, d)
-	s.Annotations[annotationBootstrapped] = tg.marker
+	s.Annotations[annotationBootstrapped] = "url:https://kc-former.example.org"
 	if err := d.c.Update(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}

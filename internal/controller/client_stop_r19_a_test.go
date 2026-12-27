@@ -168,7 +168,9 @@ func TestR19AMarkOfThisTargetBeforeTheMoveIsCleared(t *testing.T) {
 }
 
 // (b) keptForeign: a foreign mark on a Secret still on v0.5 survives the move, every later pass, and a remake of the client of the
-// platform (gone in Keycloak, an admin works); the step never runs here.
+// platform (gone in Keycloak, an admin works); the step never runs here. Adapted (the record gate, M3 of lsn-main's verdict on
+// 6270e979): the gone client is recorded as refused and nothing is written to it (no remake under the record); the mark survives
+// those passes all the same.
 func TestR19AAForeignMarkSurvivesEveryLaterPassAndARemake(t *testing.T) {
 	for _, old := range []string{"url:https://old.example.org", "fake-old-kc-uid"} {
 		t.Run(old, func(t *testing.T) {
@@ -196,9 +198,9 @@ func TestR19AAForeignMarkSurvivesEveryLaterPassAndARemake(t *testing.T) {
 			check("after two passes")
 			d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
 			whys, notes := passes(t, d, tg, 3)
-			check("after a remake")
-			if d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") == nil {
-				t.Errorf("no remake: %q %q", whys, notes)
+			check("after the passes of a gone client")
+			if d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil || !strings.Contains(whys[2], refusedGateWhy) {
+				t.Errorf("a remake under the record: %q %q", whys, notes)
 			}
 		})
 	}

@@ -55,12 +55,13 @@ func TestRevA33ARefusedPassWithAnAdminAPI401KeepsF1AndF4(t *testing.T) {
 			for _, mark := range []string{"", "foreign", "own"} {
 				why, _ := tag30Pass(t, external, mark, st)
 				text := strings.Join(strings.Fields(why), " ")
-				ownExternal := external && mark == "own" // the ask is stripped after the stop of the mark (afterMark)
-				if !strings.Contains(text, "cannot log in") || !ownExternal && !strings.Contains(text, "give an admin") &&
-					!strings.Contains(text, "restore the admin") {
-					t.Fatalf("setup, %s, external %v, mark %q: not the 401 of bootstrap() with its ask: %q", name, external, mark, why)
+				// Adapted (the record gate and E, M3 of lsn-main's verdict on 6270e979): a refused pass with an admin that logs in
+				// writes nothing and never reaches bootstrap() and its 401; it gives the text of the gate, whose keep of F4 now says that
+				// the operator never enables a disabled client.
+				if !strings.Contains(text, refusedGateWhy) {
+					t.Fatalf("setup, %s, external %v, mark %q: not the text of the record gate: %q", name, external, mark, why)
 				}
-				if !strings.Contains(text, "enables it again") {
+				if !strings.Contains(text, "the operator never enables") {
 					t.Errorf("%s, external %v, mark %q: a client refused as gone or disabled, and an ask for an admin with no keep of F4 "+
 						"(an admin that the operator holds enables it again): %.400q", name, external, mark, why)
 				}
@@ -106,8 +107,10 @@ func TestRevA33AReaderOfTheAdminAPI401TextRunsTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("pass 1: why %q; note %q", why, note)
-	if !strings.Contains(why, "cannot log in") {
-		t.Fatalf("setup: not the 401 of bootstrap(): %q", why)
+	// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the refused pass gives the text of the gate, never bootstrap()'s
+	// 401; the reader follows its lever as before.
+	if !strings.Contains(why, refusedGateWhy) && !strings.Contains(why, "cannot log in") {
+		t.Fatalf("setup: neither the gate nor the 401 of bootstrap(): %q", why)
 	}
 	if strings.Contains(why, "delete this platform's Secret <adminSecretRef>") {
 		// The reader follows the lever (the fixed text).

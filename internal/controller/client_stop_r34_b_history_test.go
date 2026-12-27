@@ -13,6 +13,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -28,50 +29,40 @@ import (
 // refused pass) and pass 2 (second) put "remove it" after "; otherwise, " (the branch where no other platform may log in with
 // lsn-operator). A person then removes client-refused, which identity.md calls safe: pass 3 is case (iii), and "remove it" comes first.
 // The reader removes the untagged client: pass 4 runs the step on lsn-operator. Expected: FAILS on 6270e979 (pass 3).
+// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the refused passes write nothing and give the gate's text, which
+// holds no "remove it"; the record of the bootstrap stays, so a person who removes client-refused gets the gate again at pass 3 (the
+// pass is still recorded and refused), never case (iii); nothing reaches lsn-operator.
 func TestRevB34CaseIIIFromARefusedHistory(t *testing.T) {
 	w := revb34World{external: true, mark: "own", bootstrapped: true, untagged: true, clientErr: invalidClient()}
 	x := revb34New(t, &w)
 	ctx := context.Background()
-	inBranch := func(why string) bool {
-		b := strings.Index(why, legacyDeleteOnceStop+"; otherwise, ")
-		a := strings.Index(why, "otherwise remove it")
-		return b >= 0 && a > b
-	}
 	for pass := 1; pass <= 2; pass++ {
 		why, ran := x.pass(t)
-		if ran || !strings.Contains(why, "otherwise remove it") {
+		if ran || !strings.Contains(why, refusedGateWhy) || strings.Contains(why, "remove it") {
 			t.Fatalf("setup, pass %d: ran %v, why %q", pass, ran, why)
 		}
-		if !inBranch(why) {
-			t.Errorf("pass %d: \"remove it\" outside the otherwise branch of the mark: %q", pass, why)
-		}
+		r33CheckA(t, fmt.Sprintf("pass %d", pass), why)
 	}
 	creds := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: x.sp.Spec.Namespace, Name: identity.OperatorClientSecretName(x.sp.Name)}
 	if err := x.r.Get(ctx, key, creds); err != nil {
 		t.Fatal(err)
 	}
-	if creds.Annotations[annotationClientRefused] == "" || creds.Annotations[annotationBootstrapped] != "" {
-		t.Fatalf("setup: not the record of a refused client whose bootstrap record was dropped: %v", creds.Annotations)
+	if creds.Annotations[annotationClientRefused] == "" || creds.Annotations[annotationBootstrapped] == "" {
+		t.Fatalf("setup: not the record of a refused client, with its bootstrap record kept: %v", creds.Annotations)
 	}
-	delete(creds.Annotations, annotationClientRefused) // the person removes client-refused (identity.md: safe)
+	delete(creds.Annotations, annotationClientRefused) // the person removes client-refused
 	if err := x.r.Update(ctx, creds); err != nil {
 		t.Fatal(err)
 	}
 	why3, ran3 := x.pass(t)
 	t.Logf("pass 3: %q", why3)
-	if ran3 || !strings.Contains(why3, "otherwise remove it") {
-		t.Fatalf("setup, pass 3: ran %v, why %q", ran3, why3)
+	if ran3 || !strings.Contains(why3, refusedGateWhy) || strings.Contains(why3, "remove it") {
+		t.Errorf("pass 3, client-refused removed: not the gate (ran %v): %q", ran3, why3)
 	}
+	r33CheckA(t, "pass 3", why3)
 	u := x.f.ClientByClientID(keycloak.MasterRealm, identity.OperatorClientID(x.sp.Name))
-	if err := x.f.DeleteClient(ctx, keycloak.MasterRealm, u.ID); err != nil { // the reader follows "otherwise remove it"
-		t.Fatal(err)
-	}
-	x.w.clientErr = nil
-	why4, ran4 := x.pass(t)
-	t.Logf("pass 4: the step ran (lsn-operator deleted): %v; why %q", ran4, why4)
-	if !inBranch(why3) {
-		t.Errorf("pass 3 (case iii): \"remove it\" before the lever of F1 and outside the otherwise branch of the mark; after it, pass 4 "+
-			"ran the step on lsn-operator: %v", ran4)
+	if u == nil || u.Owner() != "" {
+		t.Errorf("the untagged client was touched: %+v", u)
 	}
 }

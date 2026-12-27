@@ -247,7 +247,8 @@ func TestAKeycloakBootstrappedBeforeGetsItsInitialAdminDisabled(t *testing.T) {
 
 // TestAGivenAdminBootstrapsAgainAndIsDeleted checks the way back: the client of the operator is gone, the initial admin is
 // disabled, a person gives an admin in the Secret of the platform, the operator bootstraps with it, deletes the Secret and
-// does not touch the initial admin again.
+// does not touch the initial admin again. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the given admin works after
+// the way out, the delete of the Secret of the client; before it, the pass writes nothing and the given Secret waits.
 func TestAGivenAdminBootstrapsAgainAndIsDeleted(t *testing.T) {
 	d := newD3(t)
 	d.pass()
@@ -258,6 +259,12 @@ func TestAGivenAdminBootstrapsAgainAndIsDeleted(t *testing.T) {
 		t.Fatalf("without a given admin: %q, want the Secret to give named", why)
 	}
 	d.give()
+	if why, _ := d.pass(); !strings.Contains(why, refusedGateWhy) || !d.given() {
+		t.Fatalf("with a given admin, under the record: %q, given %v", why, d.given())
+	}
+	if err := d.c.Delete(context.Background(), mustCreds(t, d)); err != nil {
+		t.Fatal(err)
+	}
 	d.logins = nil
 	if why, _ := d.pass(); why != "" {
 		t.Fatalf("with a given admin: %q", why)
@@ -444,7 +451,8 @@ func TestATypoInTheGivenSecretDoesNotHideTheInitialAdmin(t *testing.T) {
 
 // TestTheClientMustWorkBeforeTheInitialAdminGoes checks that the initial admin is not disabled while the Admin API refuses the
 // client of the operator (lsn-main): a token alone proves nothing. A client that the Admin API refuses is not taken for a good
-// one: it is bootstrapped again, and the initial admin stays enabled while it does not work.
+// one, and the initial admin stays enabled while it does not work. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): it
+// is recorded as refused and nothing is written to it (no bootstrap again); the record stays, and the gate says so.
 func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 	d := newD3(t)
 	d.pass()
@@ -467,14 +475,14 @@ func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 		return refusing{Admin: d.fake, refuse: func() bool { return false }}, nil
 	}
 	why, _ := d.pass()
-	if !strings.Contains(why, "Admin API refuses it") {
+	if !strings.Contains(why, "is refused as gone or disabled, or half made") || !strings.Contains(why, refusedGateWhy) {
 		t.Errorf("why %q", why)
 	}
 	if d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") || d.annotations()[annotationAdminRetired] != "" {
 		t.Error("the initial admin was disabled while the Admin API refuses the client")
 	}
-	if d.annotations()[annotationBootstrapped] != "" {
-		t.Error("a client that the Admin API refuses is still recorded as bootstrapped")
+	if d.annotations()[annotationClientRefused] != "kc-uid" {
+		t.Errorf("a client that the Admin API refuses is not recorded as refused: %v", d.annotations())
 	}
 	// The same guard where the pass finishes a client that it has just made: nothing is disabled either.
 	creds := &corev1.Secret{}
@@ -2507,14 +2515,15 @@ func (a countWrites) UpdateClient(ctx context.Context, realm string, c keycloak.
 
 // TestKeycloaksRefusalMakesTheClientAgain holds F4' of lsn-main's rulings on f8cb1241 and C6 of its addendum on fd09754d on the path
 // that makes a refused client again: only Keycloak's invalid_client (gone or disabled) makes it again; unauthorized_client is a reason,
-// and a 401 page makes nothing.
+// and a 401 page makes nothing. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): invalid_client records the client as
+// refused and writes nothing either; only the delete of the Secret makes it again, with a new secret.
 func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		refusal *keycloak.Error
 		again   bool
 	}{
 		"invalid_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client",
-			LoginError: "invalid_client"}, true},
+			LoginError: "invalid_client"}, false},
 		// C6 of lsn-main's addendum on fd09754d: never made again on unauthorized_client; a reason says why.
 		"unauthorized_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true,
 			Message: "unauthorized_client", LoginError: "unauthorized_client"}, false},
@@ -2550,6 +2559,7 @@ func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 			"does not say that the client is gone; Keycloak answers invalid_request when the service-account user of the client is "+
 			"disabled, which may be a stop (identity.md, A refused client)" ||
 			name == "a 400 invalid_client" && !strings.Contains(why, "client cannot log in") ||
+			name == "invalid_client" && !strings.Contains(why, refusedGateWhy) ||
 			(name == "a 401 page" || name == "a hostile code") && !strings.Contains(why, "something in front of Keycloak answers") ||
 			strings.Contains(why, "eyJfake") {
 			t.Errorf("%s: why %q", name, why)
@@ -3036,6 +3046,23 @@ func TestEachWayOutOfARefusedClientWorks(t *testing.T) {
 			d.give()
 			why, note = d.pass()
 			t.Logf("%s: with the given admin: %d writes, why %q, note %q", way, writes, why, note)
+			if way == "delete the client" {
+				// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a client deleted in Keycloak is recorded as refused,
+				// and nothing is written to it while the record holds, even with the given admin; the way out is the delete of the
+				// Secret, which brings a new secret.
+				if !strings.Contains(why, refusedGateWhy) || writes != 0 {
+					t.Errorf("%s: with the given admin under the record: %d writes, why %q", way, writes, why)
+				}
+				old := string(mustCreds(t, d).Data[keyClientSecret])
+				if err := d.c.Delete(ctx, mustCreds(t, d)); err != nil {
+					t.Fatal(err)
+				}
+				why, note = d.pass() // the given admin is still there: the record gate used it for nothing
+				t.Logf("%s: after the delete of the Secret: %d writes, why %q, note %q", way, writes, why, note)
+				if now := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); now == nil || now.Secret == old {
+					t.Errorf("%s: the client is not made again with a new secret", way)
+				}
+			}
 		}
 		if why != "" {
 			t.Errorf("%s: the platform does not work: why %q", way, why)
@@ -3397,7 +3424,8 @@ func TestANewBootstrapDeletesTheClientSecretFirst(t *testing.T) {
 		t.Fatalf("no paragraph A new bootstrap before A refused client")
 	}
 	para := text[start:end]
-	first := strings.Index(para, "delete that Secret first, then give the admin below")
+	// Adapted (M3 of lsn-main's verdict on 6270e979): the order is now named the way out.
+	first := strings.Index(para, "delete that Secret first (the way out), then give the admin below")
 	give := strings.Index(para, "give an admin of the master realm in a Secret `<name>-keycloak-bootstrap-admin`")
 	if first < 0 || give < 0 || first > give {
 		t.Errorf("the delete of the Secret of the client comes first: at %d, the admin at %d", first, give)
@@ -3659,12 +3687,19 @@ func TestAnAnswerOfKeycloakIsNoSharedKeycloak(t *testing.T) {
 
 // TestABootstrapNamesTheRefusedGivenAdmin holds Y11 of lsn-security's R11 on a81002e7: the client of the operator is gone, the
 // bootstrap tries the given admin first (refused, a stale password) and bootstraps with the initial admin; that pass names the refused
-// given Secret.
+// given Secret. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the pass that finds the client gone records it as
+// refused and writes nothing; the bootstrap runs after the way out, the delete of the Secret of the client.
 func TestABootstrapNamesTheRefusedGivenAdmin(t *testing.T) {
 	d := newD3(t)
 	d.pass()
 	d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
 	d.own = true
+	if why, _ := d.pass(); !strings.Contains(why, refusedGateWhy) {
+		t.Errorf("the gone client, under its record: why %q", why)
+	}
+	if err := d.c.Delete(context.Background(), mustCreds(t, d)); err != nil {
+		t.Fatal(err)
+	}
 	d.give()
 	staleGiven(d)
 	why, note := d.pass()
@@ -3917,7 +3952,8 @@ func (a failsCreate) CreateClient(ctx context.Context, realm string, c keycloak.
 
 // TestTheOrderOutlivesAFailedRemake holds T5 (B NIT-1) of lsn-main's list on 94727a8b: a remake that fails half way (a 503 on the
 // create) forgets the record, but the Secret still holds the secret of the refused client: the next pass with no admin keeps the
-// order to delete the Secret first.
+// order to delete the Secret first. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): under the record no create is
+// tried at all, so the pass with the given admin writes nothing (the failing create is never reached) and says the gate.
 func TestTheOrderOutlivesAFailedRemake(t *testing.T) {
 	d := newD3(t)
 	ctx := context.Background()
@@ -3934,7 +3970,7 @@ func TestTheOrderOutlivesAFailedRemake(t *testing.T) {
 		}
 		return a, err
 	}
-	if why, _ := d.pass(); fails != 0 || !strings.Contains(why, "cannot create the lsn-operator client") {
+	if why, _ := d.pass(); fails != 1 || !strings.Contains(why, refusedGateWhy) {
 		t.Fatalf("setup: fails %d, why %q", fails, why)
 	}
 	given := &corev1.Secret{}
@@ -4001,9 +4037,10 @@ func TestAFailedLookupKeepsTheUnusedGivenSecret(t *testing.T) {
 	}
 }
 
-// TestABootstrapClearsTheRefusedMark holds T5 of lsn-main's list on 94727a8b: an admin given without the delete of the Secret makes
-// the client again with the secret of the Secret; that bootstrap writes the client, so the mark of the refusal goes, and a later
-// refusal starts again with no order on its first pass.
+// TestABootstrapClearsTheRefusedMark holds T5 of lsn-main's list on 94727a8b: a later refusal starts again with no order on its first
+// pass. Adapted (the record gate and W, M3 of lsn-main's verdict on 6270e979): an admin given without the delete of the Secret no longer
+// makes the client again (the mark stays, nothing is written); the delete of the Secret does, with a new secret, and the new Secret has
+// no mark of the refusal.
 func TestABootstrapClearsTheRefusedMark(t *testing.T) {
 	d := newD3(t)
 	d.pass()
@@ -4014,8 +4051,20 @@ func TestABootstrapClearsTheRefusedMark(t *testing.T) {
 		t.Fatalf("setup: annotations %v", d.annotations())
 	}
 	d.give()
+	if why, _ := d.pass(); !strings.Contains(why, refusedGateWhy) || d.annotations()[annotationClientRefused] != "kc-uid" ||
+		d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil {
+		t.Errorf("a given admin under the record: why %q, annotations %v", why, d.annotations())
+	}
+	old := string(mustCreds(t, d).Data[keyClientSecret])
+	if err := d.c.Delete(context.Background(), mustCreds(t, d)); err != nil {
+		t.Fatal(err)
+	}
 	if why, _ := d.pass(); why != "" || d.annotations()[annotationClientRefused] != "" {
-		t.Errorf("after the bootstrap: why %q, annotations %v", why, d.annotations())
+		t.Errorf("after the way out: why %q, annotations %v", why, d.annotations())
+	}
+	if c := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); c == nil || c.Secret == old ||
+		c.Secret != string(mustCreds(t, d).Data[keyClientSecret]) {
+		t.Errorf("the way out did not make the client again with the new secret of its Secret")
 	}
 	d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
 	if why, _ := d.pass(); strings.Contains(why, "stays refused") {

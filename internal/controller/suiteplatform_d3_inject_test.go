@@ -351,9 +351,12 @@ func TestNoFailureLocksTheOperatorOut(t *testing.T) {
 		h.f = f
 	}, true)
 	runInjection(t, "move", legacySetup, true)
+	// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the re-bootstrap comes after the refused pass and the way out.
 	runInjection(t, "rebootstrap-given", func(h *rv) {
 		_, _, _ = h.pass()
 		h.f.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
+		_, _, _ = h.pass()
+		wayOutSetup(h)
 		giveSetup(h)
 	}, true)
 	runInjection(t, "move-given-initial-enabled", func(h *rv) { legacySetup(h); giveSetup(h) }, true)
@@ -379,7 +382,9 @@ func TestNoFailureLocksTheOperatorOut(t *testing.T) {
 }
 
 // TestANewDatabaseGetsItsInitialAdminDisabled checks that a new database under the same Keycloak resource, with a fresh and
-// enabled initial admin, has it disabled again after the re-bootstrap: the retirement that was recorded is not its own.
+// enabled initial admin, has it disabled again after the re-bootstrap: the retirement that was recorded is not its own. Adapted (the
+// record gate, M3 of lsn-main's verdict on 6270e979): the client of the new database is gone, so it is recorded as refused and the
+// re-bootstrap comes after the way out (the delete of the Secret); the fresh initial admin stays enabled until then.
 func TestANewDatabaseGetsItsInitialAdminDisabled(t *testing.T) {
 	h := newRV(t, nil)
 	if why, _, err := h.pass(); why != "" || err != nil {
@@ -388,6 +393,10 @@ func TestANewDatabaseGetsItsInitialAdminDisabled(t *testing.T) {
 	f := keycloak.NewFake()
 	f.AddUser(keycloak.MasterRealm, "temp-admin")
 	h.f = f
+	if why, _, _ := h.pass(); !strings.Contains(why, refusedGateWhy) || h.f.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+		t.Errorf("under the record: why %q", why)
+	}
+	wayOutSetup(h)
 	for range 2 {
 		why, note, err := h.pass()
 		t.Logf("why %q note %q err %v", why, note, err)
@@ -432,11 +441,14 @@ func TestATypoAndNoInitialSecretSaysWhichSecretIsMissing(t *testing.T) {
 
 // TestAHalfMadeClientIsNotTakenForAGoodOne checks that a client that was made half way (no role, no scope) by a pass that
 // stopped, in a platform that was bootstrapped before, is bootstrapped again with the admin that was given, and not taken for a
-// good client because its token works (lsn-main F1).
+// good client because its token works (lsn-main F1). Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the bootstrap
+// with the given admin comes after the refused pass and the way out (the delete of the Secret).
 func TestAHalfMadeClientIsNotTakenForAGoodOne(t *testing.T) {
 	setup := func(h *rv) {
 		_, _, _ = h.pass()
 		h.f.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
+		_, _, _ = h.pass()
+		wayOutSetup(h)
 		giveSetup(h)
 	}
 	clean := newRV(t, setup)

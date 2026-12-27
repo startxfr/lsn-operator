@@ -666,8 +666,9 @@ you run (external Keycloak, cases 4 and 5).
 The order protects you from a lock-out: the operator records its client first, checks that the Admin API accepts it (a token is not
 enough), deletes the shared client of `v0.5` if the platform still had it, and only then disables the initial admin and records that,
 last. An error between two steps leaves a working client, and the next pass finishes the job; a client that Keycloak refuses as gone
-or disabled (`invalid_client`), or that was made half way (the Admin API refuses its token with Keycloak's own 401), is made again,
-never taken for a good one. A client that Keycloak refuses with `unauthorized_client` is not made again (**A refused client**, below).
+or disabled (`invalid_client`), or that was made half way (the Admin API refuses its token with Keycloak's own 401), is recorded as
+refused, never taken for a good one: the operator writes nothing to it until the way out (**A refused client**, below), and never
+enables a disabled client. A client that Keycloak refuses with `unauthorized_client` is not made again either.
 The initial admin is disabled when the first of these happens:
 
 - the pass that makes the client of the operator;
@@ -1010,13 +1011,13 @@ new database gets its new initial admin disabled too.
   disabled in Keycloak, or the Keycloak has a new database, the operator cannot bootstrap it again with a
   disabled admin (a secret changed in
   Keycloak is **A refused client**, below): the
-  platform says so in `IdentityReady`, naming the Secrets that it tried. A bootstrap makes the client with the `clientSecret` of
-  the Secret `<name>-keycloak-operator-client`: delete that Secret first, then give the admin below in the same step, so that the
-  bootstrap uses a new random secret (in the other order, the pass in between makes the client again with the old secret, and the
-  given admin goes in that same pass; and the old secret stays valid in Keycloak until the bootstrap realigns the client). If you
-  did not delete or disable the client, ask who did: if it may be a revocation or a stop, or you cannot tell, keep it as it is, tell
-  the owner and stop there (the bootstrap enables it again). Deleting the Secret also loses the records above: the next bootstrap
-  needs an
+  platform says so in `IdentityReady`, naming the Secrets that it tried. A bootstrap puts a new random secret in the Secret
+  `<name>-keycloak-operator-client` first, then makes the client with it: the former secret never reaches Keycloak again. While the
+  client is recorded as refused (gone or disabled, or half made), the operator writes nothing to it, even with an admin that works:
+  delete that Secret first (the way out), then give the admin below in the same step (the old secret stays valid in Keycloak until
+  the bootstrap realigns the client). If you did not delete or disable the client, ask who did: if it may be a revocation or a stop,
+  or you cannot tell, keep it as it is, tell the owner and stop there (the operator never enables a disabled client: only its owner
+  does, in Keycloak). Deleting the Secret also loses the records above: the next bootstrap needs an
   admin too. On an external Keycloak (case 4), never make `<name>-keycloak-bootstrap-admin`: the operator neither reads nor deletes
   it there; restore the admin of its `adminSecretRef` instead (its stdin form is in **A refused client**). On a Keycloak that the
   operator runs, give an admin of the master realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform namespace, with the
@@ -1080,13 +1081,17 @@ new database gets its new initial admin disabled too.
   platforms of the same name would take the secret back from each other at every pass): `IdentityReady` is `False` and names the
   causes and the one way out. A client refused as gone or disabled, or half made, that stays refused gets the order to delete the
   Secret first from its second pass on: the operator marks it with the annotation `lasuite.startx.fr/client-refused` on the Secret
-  of the client, which only chooses that text, is safe to remove, and may come back with a restore of the Secret. If you did not delete or disable that client, ask who did: if
-  it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; an admin that the operator holds
-  enables it again when Keycloak answers: take it out first (on a Keycloak that the operator runs: as in step d of **The step of
+  of the client, and may find it again with a restore of the Secret. Keep that annotation: while the client is recorded as refused,
+  the operator writes nothing to it (no update, no remake, no role), even with an admin that works; the way out ends it. The operator
+  also writes nothing to a client of its own that is disabled, whose service accounts are off, that is public or bearer-only, or whose
+  state Keycloak does not say, on every path. If you did not delete or disable that client, ask who did: if
+  it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if it was disabled, the operator never
+  enables it: only its owner does, in Keycloak; if it was deleted, an admin that the operator holds makes it again, with a new secret,
+  when Keycloak answers (to keep it out, disable it instead): take it out first (on a Keycloak that the operator runs: as in step d of **The step of
   `v0.5` on a former Keycloak**; on an external one: delete this platform's Secret `<adminSecretRef>`, dry run first; if
   anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first;
   then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers
-  NotFound); if it cannot be taken out (an initial admin that you may not disable, step d), the next answered pass enables it
+  NotFound); if it cannot be taken out (an initial admin that you may not disable, step d), the next answered pass makes it
   again with that admin: tell
   the owner of the revocation and that user's owner, who decides (a new password for that user stops it).
 
@@ -1109,8 +1114,8 @@ new database gets its new initial admin disabled too.
   `<namespace>/<name>-keycloak-operator-client` and give an admin of the master realm in the same step (**A new bootstrap**; on an
   external Keycloak, the admin of `adminSecretRef`, never a bootstrap-admin Secret), and do not
   restore that Secret from a backup or from Git. The delete is no immediate revocation: the old secret stays valid in Keycloak
-  until the bootstrap that realigns the client. After the delete of the Secret, where no admin works yet, disabling the client in
-  Keycloak in the meantime does hold, and the way out then enables it again with the new secret. On an external Keycloak, restore
+  until the bootstrap that realigns the client. The way out brings a new secret, and does not enable a disabled client: only the
+  person who disabled it, or the owner of that Keycloak, enables it, in Keycloak. On an external Keycloak, restore
   the admin of `adminSecretRef` from stdin (`bash` or `zsh`, never under `set -x` or `set -a`): delete its Secret if it is there
   (`KUBERC=off command kubectl delete secret <adminSecretRef> -n <namespace>`), then
   `( set +xa; unset pw; printf 'Password: ' >&2 && IFS= read -rs pw && printf '\n' >&2 && printf '%s' "$pw" | KUBERC=off command kubectl create secret generic <adminSecretRef> -n <namespace> --save-config=false -o name --from-literal=username=<user> --from-file=password=/dev/stdin; rc=$?; unset pw; exit $rc )`.
@@ -1227,9 +1232,11 @@ new database gets its new initial admin disabled too.
   `bearerOnly=false` as above, and the next pass sets the new secret; with no revocation, set `bearerOnly=false`, then use the way
   out.
 
-  Disabling or deleting `lsn-operator-<platform>` in Keycloak is no revocation while the operator holds an admin that works (always
-  on an external Keycloak, through its `adminSecretRef`): Keycloak answers `invalid_client` for a disabled client too, and the
-  next pass enables it, or makes it again, with the `clientSecret` of the Secret.
+  To revoke a platform's access durably, disable its client `lsn-operator-<platform>` in Keycloak (the operator never enables it
+  again: only its owner does). This holds for that client only: the clients of the apps in the realms of the Suites are set back to
+  enabled (**What the operator owns in a realm**). A deleted client can be made again, with a new secret, after a switch, a restore or
+  a re-made Keycloak, by an admin that the operator holds. A disable made between the operator's read of the client and its write in
+  the same pass (milliseconds) is overwritten: Keycloak has no conditional update.
 
   First rule out a platform of the same name on this Keycloak (**A refused client**); with one, or when you cannot tell, do not
   rotate or stop that way: tell the owners of both and stop. To rotate the secret of the client, the operator running on: on a
@@ -1240,9 +1247,9 @@ new database gets its new initial admin disabled too.
   Keycloak that the operator runs (on an external one, nothing is stripped), regenerate the secret in Keycloak,
   then delete the Secret (the way out); the operator makes a new random secret
   and realigns the
-  client. A regenerate alone holds only while the record holds and the
-  client stays enabled and in place: a new endpoint URL or Keycloak resource, a remake that stopped half way, or a client disabled or
-  deleted while an admin works is a bootstrap, which writes the `clientSecret` of the Secret back. Under a secret rotation policy,
+  client. A bootstrap never writes the former secret back: a new endpoint URL or Keycloak resource, a remake that stopped half way,
+  or a client deleted while an admin works is a bootstrap, which stores a new random secret in the Secret first and sends that one.
+  Under a secret rotation policy,
   also invalidate the rotated secret, which Keycloak keeps valid until its rotated expiration: Console, Credentials, Invalidate, or
   `kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`, never a read of it. Tokens already issued live until
   they expire.

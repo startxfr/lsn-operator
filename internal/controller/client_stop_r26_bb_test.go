@@ -58,8 +58,10 @@ func TestRevB26TheFirstRefusedPassGivesTheGateBeforeItsHint(t *testing.T) {
 	why, note := d.pass()
 	gone := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil
 	t.Logf("first refused pass: %q", first)
-	t.Logf("after the admin given: why %q, lsn-operator deleted %v, its roles copied %v, note %.240q", why, gone,
-		holdsRealm(heldRoles(t, d), "acme-realm"), note)
+	// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): under the record, the given admin makes nothing, so there may
+	// be no lsn-operator-dev whose roles to read.
+	copied := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil && holdsRealm(heldRoles(t, d), "acme-realm")
+	t.Logf("after the admin given: why %q, lsn-operator deleted %v, its roles copied %v, note %.240q", why, gone, copied, note)
 	if gate < 0 || gate > hint {
 		t.Errorf("the first refused pass asks for an admin on a Keycloak that the operator runs with no gate of step d before it "+
 			"(gate %d, hint %d); following it, the next pass deleted the tagged lsn-operator: %v", gate, hint, gone)

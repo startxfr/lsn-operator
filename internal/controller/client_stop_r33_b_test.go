@@ -226,6 +226,10 @@ func TestRevB33BothPathsOnEveryAnswer(t *testing.T) {
 						continue
 					}
 					after := revb27Fold(text[head+len("ask who did; ") : lever])
+					// Adapted (E, M3 of lsn-main's verdict on 6270e979): "to keep it out, disable it instead" in stoppedNever, lsn-main's
+					// wording, is the choice of the owner of the revocation (disable rather than delete the client of this platform),
+					// no ask of an admin or a restore.
+					after = strings.ReplaceAll(after, revb27Fold("(to keep it out, disable it instead)"), "")
 					for _, ask := range revb32Asks {
 						if strings.Contains(after, ask) {
 							t.Errorf("%s: %q before the first lever: %q", path, ask, after)
@@ -267,8 +271,10 @@ func TestRevB33AfterMarkOnWhysThatPendingStatementDoesNotStrip(t *testing.T) {
 		"5xx":                 {"cannot log in with the admin of the Secret fake-admin-ref: log in to the master realm: Keycloak answered 503", true},
 		"unauthorized_client": {"cannot log in with the admin of the Secret fake-admin-ref: log in to the master realm: Keycloak answered 400: unauthorized_client", true},
 		"the hint alone":      {ext.hint(), false},
-		"bootstrap's 401":     {"the admin of the master realm cannot log in: " + ext.hint() + ": find client x in realm master: Keycloak answered 401", false},
-		"the need, not end":   {"x: an admin of the master realm is needed; restore it", false},
+		// Corrected (C33-F5 of lsn-main's R1 on round 33): the wrap of RA33-1 reaches it, through case (iii) of refusedPassWhy (an
+		// unrecorded pass on an external Keycloak with the mark of this target), so no ask may be left in it either.
+		"bootstrap's 401":   {"the admin of the master realm cannot log in: " + ext.hint() + ": find client x in realm master: Keycloak answered 401", true},
+		"the need, not end": {"x: an admin of the master realm is needed; restore it", false},
 	} {
 		out := afterMark(ext, clause, c.why)
 		var left []string
@@ -323,6 +329,12 @@ func TestRevB33TheUntaggedTextOnEveryTargetAndMark(t *testing.T) {
 					want = "keep it and tell its owner (the platform waits); " + revb33Gate(mark != "") + tail
 				}
 				switch {
+				case refused:
+					// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a refused pass writes nothing and never reaches
+					// bootstrap() and its untagged text; it gives the text of the gate.
+					if !strings.Contains(why, refusedGateWhy) || strings.Contains(why, tail) {
+						t.Errorf("%s: not the text of the gate: %q", at, why)
+					}
 				case external && mark == "own" && !refused:
 					// B33-a: neither recorded nor refused, on an external Keycloak with this target's mark: the clause of the mark
 					// first, which ends on the lever of F1, then "; otherwise, " and the untagged text (M1 of lsn-main's verdict on
@@ -351,7 +363,8 @@ func TestRevB33TheUntaggedTextOnEveryTargetAndMark(t *testing.T) {
 // external Keycloak with the mark of this target, its own client refused and an untagged client of the same name; the admin of
 // adminSecretRef works. Pass 1 says "otherwise remove it"; the reader removes the untagged client; pass 2 makes the client and the
 // step runs on lsn-operator. Logged, not asserted: the external text is the text of before (byte for byte) and the step with a working
-// admin is the design on an external Keycloak.
+// admin is the design on an external Keycloak. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the Secret is not
+// recorded on this target (recorded for a former URL), since a recorded refused client never reaches bootstrap() and its untagged text.
 func TestRevB33ExternalUntaggedRemoveThenTheStepRuns(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
@@ -365,7 +378,7 @@ func TestRevB33ExternalUntaggedRemoveThenTheStepRuns(t *testing.T) {
 	target := externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "fake-admin-ref")
 	own := identity.OperatorClientID(name)
 	objs := []client.Object{sp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: identity.OperatorClientSecretName(name),
-		Annotations: map[string]string{annotationBootstrapped: target.marker, annotationLegacyPending: target.marker}},
+		Annotations: map[string]string{annotationBootstrapped: "url:https://kc-former.example.org", annotationLegacyPending: target.marker}},
 		Data: map[string][]byte{keyClientID: []byte(own), keyClientSecret: []byte("fake")}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "fake-admin-ref"},
 			Data: map[string][]byte{"username": []byte("fake-admin"), "password": []byte("fake")}}}

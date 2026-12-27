@@ -45,8 +45,11 @@ func TestR3R32ExternalSecondRefusedPassRevivesThroughIfNot(t *testing.T) {
 		clientErr:  &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, LoginError: "invalid_client"},
 		initialErr: keycloak.TransportError("log in", context.DeadlineExceeded)}
 	second, _ := revB31Pass(t, "dev", "lasuite-dev", w)
+	// Adapted (M3 of lsn-main's verdict on 6270e979): the order of an external Keycloak says that the delete does not enable a disabled
+	// client.
 	take := "who decides (a new password for that user stops it)" + r33Joint + "delete the Secret lasuite-dev/" +
-		identity.OperatorClientSecretName("dev") + " first, for a new random secret, with the admin of the Secret fake-admin-ref working"
+		identity.OperatorClientSecretName("dev") + " first, for a new random secret (that does not enable a disabled client: only its " +
+		"owner does, in Keycloak), with the admin of the Secret fake-admin-ref working"
 	if !strings.Contains(second, take) || strings.Contains(second, "stops it); if not: ") {
 		t.Errorf("the second refused pass does not join the take-out to the order with B-1's joint: %q", second)
 	}
@@ -66,8 +69,8 @@ func TestR3R32UntaggedOtherwiseAfterTheGate(t *testing.T) {
 		if !external {
 			tg.givenSecret = "dev-keycloak-bootstrap-admin"
 		}
-		why := bootstrap(context.Background(), f, keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "fake"}, "dev",
-			tg.hint(), untaggedGate(tg))
+		why, _, _ := bootstrap(context.Background(), f, &keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "fake"},
+			"dev", tg.hint(), untaggedGate(tg), "", nil)
 		i := strings.Index(why, "otherwise")
 		j := strings.LastIndex(why[:i], "; ")
 		k := strings.LastIndex(why[:j], "; ")
@@ -83,18 +86,21 @@ func TestR3R32UntaggedOtherwiseAfterTheGate(t *testing.T) {
 }
 
 // TestR33RefusedRevocationStopByItsLiteralText (MB9 of lsn-security's B): refusedRevocationStop pinned by its text, not by a call of the
-// helper, on both targets.
+// helper, on both targets. Re-pinned (M3 of lsn-main's verdict on 6270e979): its full sentence of E on an external Keycloak, with F4's
+// take-out and "makes it again"; its short form on a Keycloak that the operator runs (its ruling on the margins).
 func TestR33RefusedRevocationStopByItsLiteralText(t *testing.T) {
 	keep := "if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there"
 	want := map[bool]string{
-		false: keep + "; an admin of the operator enables it again (identity.md, A refused client); if it is neither a revocation " +
+		false: keep + "; the operator never enables a disabled client (identity.md, A refused client); if it is neither a revocation " +
 			"nor a stop: ",
-		true: keep + "; an admin that the operator holds enables it again when Keycloak answers: take it out first (delete this " +
-			"platform's Secret <adminSecretRef>, dry run first; if anything makes that Secret again (a GitOps tool, an operator such as " +
-			"External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n " +
-			"<namespace> get secret <adminSecretRef> -o name` answers NotFound); if it cannot be taken out (an initial admin that you may " +
-			"not disable, step d), the next answered pass enables it again with that admin: tell the owner of the revocation and that " +
-			"user's owner, who decides (a new password for that user stops it); if it is neither a revocation nor a stop: ",
+		true: keep + "; if it was disabled, the operator never enables it: only its owner does, in Keycloak; if it was deleted, an " +
+			"admin that the operator holds makes it again, with a new secret, when Keycloak answers (to keep it out, disable it " +
+			"instead): take it out first (delete this platform's Secret <adminSecretRef>, dry run first; if anything makes that Secret " +
+			"again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it " +
+			"stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); if it " +
+			"cannot be taken out (an initial admin that you may not disable, step d), the next answered pass makes it again with that " +
+			"admin: tell the owner of the revocation and that user's owner, who decides (a new password for that user stops it); if it " +
+			"is neither a revocation nor a stop: ",
 	}
 	for external, w := range want {
 		tg := bootstrapTarget{givenSecret: "x"}
@@ -123,16 +129,22 @@ func TestR33TheUntaggedGateKeepsTheMarkWhenThereIsOne(t *testing.T) {
 
 // TestR33TheManagedSecondRefusedPassIsWhole (lsn-main's ruling (b') on B-1): the second refused pass on a Keycloak that the operator runs,
 // a foreign mark, both admins refused, pinned whole by its digest: the order names no section any more, and the joint of B-1 is there.
+// Re-pinned, and the first refused pass pinned too (lsn-main's ruling on the margins of M3, round 33: the managed refused passes whole).
 func TestR33TheManagedSecondRefusedPassIsWhole(t *testing.T) {
-	w := revB31World{mark: "foreign", bootstrapped: true, refused: true, clientErr: invalidClient(), initial: true, given: true,
-		initialErr: wrongPassword(), givenErr: wrongPassword()}
-	why, _ := revB31Pass(t, "dev", "lasuite-dev", w)
-	sum := sha256.Sum256([]byte(why))
-	const want = "16f879a186e22b4270a8e36922f133e9f12937ee672eb935d3a45efdca10b17a"
-	if got := hex.EncodeToString(sum[:]); got != want {
-		t.Errorf("the managed second refused pass changed (digest %s): read it whole, then update the digest: %q", got, why)
-	}
-	if strings.Contains(why, "never in --from-literal) (identity.md, A new bootstrap)") || !strings.Contains(why, r33Joint) {
-		t.Errorf("the order still names its section, or the joint of B-1 is missing: %q", why)
+	for refused, want := range map[bool]string{
+		false: "f5f1392cb14f49336b0be5cf6f854da3e9b22759012a81e8f93d7256de612856",
+		true:  "448d881489d759686a92ac51e3dbe6efc0540abd6477f6f84696eef41d98ac9c",
+	} {
+		w := revB31World{mark: "foreign", bootstrapped: true, refused: refused, clientErr: invalidClient(), initial: true, given: true,
+			initialErr: wrongPassword(), givenErr: wrongPassword()}
+		why, _ := revB31Pass(t, "dev", "lasuite-dev", w)
+		sum := sha256.Sum256([]byte(why))
+		if got := hex.EncodeToString(sum[:]); got != want {
+			t.Errorf("the managed refused pass (refused before %v) changed (digest %s): read it whole, then update the digest: %q", refused,
+				got, why)
+		}
+		if refused && (strings.Contains(why, "never in --from-literal) (identity.md, A new bootstrap)") || !strings.Contains(why, r33Joint)) {
+			t.Errorf("the order still names its section, or the joint of B-1 is missing: %q", why)
+		}
 	}
 }

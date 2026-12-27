@@ -120,8 +120,11 @@ func TestRevC27TheGateComesBeforeEveryAskInTheStatesThatTheMatrixLacks(t *testin
 				low := strings.ToLower(strings.Join(strings.Fields(why), " "))
 				where := "external " + strconv.FormatBool(external) + ", mark " + mark + ", recorded " + strconv.FormatBool(recorded)
 				// Adapted (RA33-1 of round 32): on an external Keycloak with this target's mark, afterMark keeps the statement only.
-				if !strings.Contains(low, "the admin of the master realm cannot log in") {
-					t.Fatalf("setup, %s: not the hint of bootstrap(): %q", where, why)
+				// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a recorded client writes nothing and never reaches
+				// bootstrap(), so the recorded states give the text of the gate, whose asks are checked in the same way.
+				if recorded && !strings.Contains(why, refusedGateWhy) ||
+					!recorded && !strings.Contains(low, "the admin of the master realm cannot log in") {
+					t.Fatalf("setup, %s: not the hint of bootstrap() (or the gate, recorded): %q", where, why)
 				}
 				gate := strings.Index(low, tag30Gate)
 				if external {

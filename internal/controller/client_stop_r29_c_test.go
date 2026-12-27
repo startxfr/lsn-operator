@@ -99,6 +99,9 @@ func TestRevC29EachStateReachesItsBranch(t *testing.T) {
 		// Added (M7 of lsn-main's verdict on 55ee97a5): an admin login with no answer at the bootstrap (R2 M02) and at the retire (R2 M03).
 		"an admin login with no answer": {why: []string{"is refused as gone or disabled, or half made", "cannot log in with the admin of the secret dev-keycloak-bootstrap-admin: keycloak did not answer"}},
 		"a retire login with no answer": {emptyWhy: true, note: []string{"the initial admin of keycloak is not disabled yet: keycloak did not answer"}},
+		// Added (the record gate, M3 of lsn-main's verdict on 6270e979).
+		"the record gate":                 {why: []string{"is refused as gone or disabled, or half made", revc29Fold(refusedGateWhy)}},
+		"the record gate, refused before": {why: []string{"stays refused as gone or disabled, or half made", revc29Fold(refusedGateWhy)}},
 	}
 	if len(wants) != len(tag30States) {
 		t.Fatalf("setup: %d states, %d wanted", len(tag30States), len(wants))
@@ -337,7 +340,7 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 	{"identity.md", "The console", "- **The console.**", "- **A new bootstrap.**",
 		"7d6c5866e0c653c05530447a98f134e32d1ad77d40357c483dadde21461d18be"},
 	{"identity.md", "A new bootstrap", "- **A new bootstrap.**", "- **A client of `v0.5` that waits.**",
-		"59cb7d1ec3575a56002f051af52c84a8f2dbacb614377dae7a0f13060c25124a"},
+		"85756c98f648fe7fc51bc176b302150ea9cde4ed5643b0fc3b424da232a0b6eb"},
 	{"identity.md", "the refused initial admin and what the operator cannot check (N1)", "An initial admin that Keycloak refuses",
 		"- **The console.**",
 		"56702aaabc52d1f178a31de2e00d6363416a681009073fe5897382576e673fdc"},
@@ -345,10 +348,10 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 		"57ebae9c519fa5002153eb798928184607cebba9a46dcca9b6b67bba79678a92"},
 	{"identity.md", "A refused client, with invalid_request and bearer-only", "- **A refused client.**",
 		"First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
-		"510c2a1570c4cd39d901162f4e45c1171701cd1f7df61a1155a1cd7dcd7ff5d3"},
+		"64b62c03fa2960af570ce5b6efeab5337ebbc3a802b92324bd662e4ae402c12f"},
 	{"identity.md", "To rotate", "First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
 		"To stop the operator, in this order:",
-		"d12f43d909aa1b6856af2d6d8e31b54e25fbce601fb0f1c5b255b6d056612f0b"},
+		"bc662ce444c07eb81051fe7fd41851cd8de32b00a89a1fca05137857805e738f"},
 	// The end anchor stops before the word "Keycloak", which next to a digest reads as a key to gitleaks (the same text, the same digest).
 	{"identity.md", "To stop the operator", "To stop the operator, in this order:", "At a switch of",
 		"1d55fb7f572c719e184db04f1e0a6706825fbb873c0dbd0416e66b808fe020b1"},
@@ -620,8 +623,9 @@ func TestRevC29NoInvisibleCharacterInATextOfTheController(t *testing.T) {
 // maybe leaked, secret logs in again. The other paragraphs of the fold say "if it may be a revocation, or you cannot tell, keep it as
 // it is and tell the owner".
 func TestRevC29UnderTheDoubtABearerOnlyRevocationIsKept(t *testing.T) {
+	// Adapted (M3 of lsn-main's verdict on 6270e979): the paragraph after it now opens on the durable revocation.
 	p := between(t, tag23Doc(t), "A bearer-only client that kept a secret gets 400 `invalid_client`",
-		"Disabling or deleting `lsn-operator-<platform>` in Keycloak is no revocation")
+		"To revoke a platform's access durably")
 	doubt := between(t, p, "or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark:", "Otherwise,")
 	// Adapted (M4 of lsn-main's verdict on 55ee97a5): the question comes once, at the head of the paragraph, before the doubt of d; it counts.
 	head := between(t, p, "If you did not make it bearer-only, ask who did:", "or while step d of **The step of")

@@ -26,6 +26,8 @@ import (
 // of another platform there. The initial admin of the new Keycloak does not log in to the copied master realm, so the operator asks for
 // a given admin (its hint names A new bootstrap, and no copy). Once a person gives one, the same pass bootstraps, and the check of D3
 // copies the roles of the other platform's realm to lsn-operator-dev and deletes lsn-operator: no delete of the Secret was needed.
+// Adapted (W, M3 of lsn-main's verdict on 6270e979): the bootstrap puts a new secret in the Secret, so "never deleted" is read from a
+// label set before the passes (a Secret made again would not have it), and the secret is new.
 func TestRevA22TheFirstBootstrapOnAManagedCopyRunsTheStepWithNoSecretDelete(t *testing.T) {
 	d := newD3(t)
 	d.initial, d.plain = true, true // the initial admin of the new Keycloak is refused (a wrong password in the copied master)
@@ -33,6 +35,10 @@ func TestRevA22TheFirstBootstrapOnAManagedCopyRunsTheStepWithNoSecretDelete(t *t
 	s := mustCreds(t, d)
 	s.Annotations[annotationBootstrapped] = "kc-former-uid"
 	s.Annotations[annotationAdminRetired] = "kc-former-uid"
+	if s.Labels == nil {
+		s.Labels = map[string]string{}
+	}
+	s.Labels["fake-never-deleted"] = "true"
 	if err := d.c.Update(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +63,7 @@ func TestRevA22TheFirstBootstrapOnAManagedCopyRunsTheStepWithNoSecretDelete(t *t
 	}
 	gone := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil
 	took := holdsRealm(heldRoles(t, d), "fake-other-platform-realm")
-	kept := string(mustCreds(t, d).Data[keyClientSecret]) == "fake-own"
+	kept := mustCreds(t, d).Labels["fake-never-deleted"] == "true" && string(mustCreds(t, d).Data[keyClientSecret]) != "fake-own"
 	if !gone || !took || !kept {
 		t.Errorf("the first bootstrap on the managed copy: lsn-operator gone %v, the other platform's realm roles taken %v, the Secret "+
 			"never deleted %v; note %q", gone, took, kept, note)

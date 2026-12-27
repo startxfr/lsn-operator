@@ -65,8 +65,9 @@ const annotationLegacyPending = "lasuite.startx.fr/legacy-client-pending"
 
 // annotationClientRefused, on the Secret of the operator's client, records that Keycloak refused that client as gone or disabled,
 // or half made, while the Secret still holds its secret: the order "delete the Secret first" then shows from the next pass on (the
-// refusal persists), also after a remake that failed half way and forgot the record (T1 and T5 of lsn-main's list on 94727a8b). A
-// bootstrap that writes the client, or a client that works again, clears it.
+// refusal persists), also after a remake that failed half way and forgot the record (T1 and T5 of lsn-main's list on 94727a8b). While
+// it holds, the operator writes nothing to the client (the record gate, lsn-main's ruling M3 on 6270e979); a client that works again
+// clears it, and the delete of the Secret, the way out, drops it with the rest.
 const annotationClientRefused = "lasuite.startx.fr/client-refused"
 
 // NewKeycloakAdmin makes an Admin API client; keycloak.New, or a fake in the tests.
@@ -117,9 +118,8 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		case why != errRefused:
 			return why, "", nil
 		}
-		// Refused: the client was changed or deleted in Keycloak, or is half made. What was recorded of it is not true any more,
-		// but it is forgotten only once an admin is there to make it again (below): a refusal that passes, with no admin to
-		// bootstrap with, must not leave the platform asking for one for ever.
+		// Refused: the client was changed or deleted in Keycloak, or is half made. The record stays, and the record gate below
+		// writes nothing to the client while it holds (D2, lsn-main's ruling M3 on 6270e979).
 		recorded = true
 		if !refusedBefore {
 			// A write that fails ends the pass before any re-make (fail closed: lsn-security's R11 on 343cbc4c, which lsn-main's
@@ -136,15 +136,17 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		}
 		return why, "", err
 	}
-	if recorded {
-		// Forget it before the client is made again, so that a pass that stops half way never takes it for a good one.
-		if err := r.setAnnotations(ctx, creds, map[string]string{annotationBootstrapped: "", annotationGivenUsed: ""}); err != nil {
-			return "", "", err
-		}
+	if refusedBefore || recorded {
+		// The record gate (D2, lsn-main's ruling M3 on 6270e979): while the client is recorded as refused, the operator writes
+		// nothing to it, no update, create, grant or scope, even with an admin that works; the way out is the delete of the Secret of
+		// the client, which brings a new secret, and a client that works again clears the record (above).
+		return refusedPassWhy(sp, t, creds, own, refusedBefore, recorded, refusedGateWhy), "", nil
 	}
-	if why, err := r.bootstrapWith(ctx, sp, t, admin, own); err != nil || why != "" {
-		// The same wrap as a refused admin (RA33-1 of lsn-security, B33-a): bootstrap's 401 asks for the admin too.
-		if why != "" {
+	why, stopped, err := r.bootstrapWith(ctx, sp, t, admin, &own, true)
+	if err != nil || why != "" {
+		// The same wrap as a refused admin (RA33-1 of lsn-security, B33-a): bootstrap's 401 asks for the admin too. A stopped client
+		// has its whole text already (stoppedText), with the clause of the mark.
+		if why != "" && !stopped {
 			why = refusedPassWhy(sp, t, creds, own, refusedBefore, recorded, why)
 		}
 		return why, "", err
@@ -168,6 +170,8 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 //     that Keycloak, then "; otherwise, " and what is wrong: the why of a bootstrap may hold an act (remove an untagged client, delete
 //     the realm of the check, remove realms), which comes after the lever only (M1 of lsn-main's verdict on 6270e979).
 //   - Else why as it is.
+//
+// With an admin that works, the why of both refused cases is refusedGateWhy: the record gate writes nothing to the client.
 func refusedPassWhy(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, creds *corev1.Secret, own keycloak.ClientCredentials,
 	refusedBefore, recorded bool, why string) string {
 	switch {
@@ -187,6 +191,10 @@ func refusedPassWhy(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, creds 
 	return why
 }
 
+// refusedGateWhy is what a refused pass says when its admin works: the record gate writes nothing to the client (D2, lsn-main's ruling
+// M3 on 6270e979).
+const refusedGateWhy = "the operator writes nothing to that client while it stays refused (identity.md, A refused client)"
+
 // refusedClientOrder is the order that comes before the request for an admin while a recorded client stays refused: delete the Secret
 // of the client first, for a new random secret. On an external Keycloak (no given admin) it points to "A refused client" and to the
 // admin of its adminSecretRef; while the step of the client of v0.5 is still to do, it says that the delete drops its mark, so that
@@ -197,14 +205,23 @@ func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, cr
 	// "otherwise, delete it first" after the gate (lsn-main's NIT on 7fb78708, and its wording on 5442041a).
 	order := "the client " + capText(own.ClientID) + " stays refused as gone or disabled, or half made: if you did not delete or " +
 		"disable it, ask who did; " + refusedRevocationStop(t) +
-		adminAsk(t, creds, "delete it first", "delete the Secret "+secret+" first") +
-		", for a new random secret, " + adminClause(t)
+		adminAsk(t, creds, "delete it first", "delete the Secret "+secret+" first") + freshSecret(t) + adminClause(t)
 	if t.givenSecret == "" {
 		order += " (identity.md, A refused client)"
 	}
 	// On a Keycloak that the operator runs the order names no section: the ask of targetAdmin at the end of the same text names A new
 	// bootstrap, where the admin is given, and the room went to the wording of B-1 (lsn-main's ruling (b') on round 32).
 	return order + legacyClause(t, creds) + legacyJoin(legacyClause(t, creds))
+}
+
+// freshSecret is what the order of a refused client says of the new secret that the delete of its Secret brings: on an external
+// Keycloak, also that it does not enable a disabled client (lsn-main's ruling M3 on 6270e979); on a Keycloak that the operator runs,
+// refusedRevocationStop just before says it, in its short form (no room at the longest names).
+func freshSecret(t bootstrapTarget) string {
+	if t.givenSecret != "" {
+		return ", for a new random secret, "
+	}
+	return ", for a new random secret (that does not enable a disabled client: only its owner does, in Keycloak), "
 }
 
 // revocationStop is the doubt of a revocation before every way out that undoes a change in Keycloak: it stops there (S6 of
@@ -219,16 +236,23 @@ const revocationStop = "if it may be a revocation, or you cannot tell, keep it a
 func refusedRevocationStop(t bootstrapTarget) string {
 	keep := strings.TrimSuffix(revocationStop, "; if not: ")
 	if t.givenSecret != "" {
-		return keep + "; an admin of the operator enables it again (identity.md, A refused client); if it is neither a revocation " +
-			"nor a stop: "
+		// The short form on a Keycloak that the operator runs: the whole rule (stoppedNever) has no room in the refused passes at the
+		// longest names; identity.md, A refused client, holds it (lsn-main's ruling on the margins of M3, round 33).
+		return keep + "; the operator never enables a disabled client (identity.md, A refused client); if it is neither a " +
+			"revocation nor a stop: "
 	}
-	return keep + "; an admin that the operator holds enables it again when Keycloak answers: take it out first (delete this " +
-		"platform's Secret <adminSecretRef>, dry run first; if anything makes that Secret again (a GitOps tool, an operator such " +
-		"as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl " +
-		"-n <namespace> get secret <adminSecretRef> -o name` answers NotFound); if it cannot be taken out (an initial admin that " +
-		"you may not disable, step d), the next answered pass enables it again with that admin: tell the owner of the revocation " +
-		"and that user's owner, who decides (a new password for that user stops it); if it is neither a revocation nor a stop: "
+	return keep + "; " + stoppedNever + ": take it out first (delete this platform's Secret <adminSecretRef>, dry run first; if anything makes that " +
+		"Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that " +
+		"it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); if it " +
+		"cannot be taken out (an initial admin that you may not disable, step d), the next answered pass makes it again with that " +
+		"admin: tell the owner of the revocation and that user's owner, who decides (a new password for that user stops it); if it " +
+		"is neither a revocation nor a stop: "
 }
+
+// stoppedNever is what the operator does with a client of its own that someone stopped (E and E' of lsn-main's ruling M3 on 6270e979,
+// its words): it never enables a disabled one; a deleted one is made again, with a new secret, by an admin that it holds.
+const stoppedNever = "if it was disabled, the operator never enables it: only its owner does, in Keycloak; if it was deleted, an " +
+	"admin that the operator holds makes it again, with a new secret, when Keycloak answers (to keep it out, disable it instead)"
 
 // stepDGate is step d before any delete order of the Secret of the client, on every Keycloak that the operator runs: the delete and the
 // admin that it asks for would let the next pass run the step of the client of v0.5 on any tagged lsn-operator there, which the
@@ -638,20 +662,67 @@ func (t bootstrapTarget) hint() string {
 }
 
 // bootstrapWith creates or realigns the client own with the admin of the target, then
-// checks that it can call the Admin API.
+// checks that it can call the Admin API. With rotate (every path but the move, which makes a
+// fresh secret at each pass), the secret sent is a new random one, put in the Secret of the client
+// first (W of lsn-main's ruling M3 on 6270e979): own then holds it. stopped tells a client that a
+// person stopped (E, E'): nothing written, and why is its whole text.
 func (r *SuitePlatformReconciler) bootstrapWith(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget,
-	admin keycloak.Admin, own keycloak.ClientCredentials) (string, error) {
-	if why := bootstrap(ctx, admin, own, sp.Name, t.hint(), untaggedGate(t)); why != "" {
-		return why, nil
+	admin keycloak.Admin, own *keycloak.ClientCredentials, rotate bool) (why string, stopped bool, err error) {
+	var newSecret func() (string, error)
+	if rotate {
+		newSecret = func() (string, error) { return r.rotateClientSecret(ctx, t.creds) }
 	}
-	verify, err := r.newAdmin()(t.config, own)
+	why, stopped, err = bootstrap(ctx, admin, own, sp.Name, t.hint(), untaggedGate(t), stoppedText(t, own.ClientID), newSecret)
+	if err != nil || why != "" {
+		return why, stopped, err
+	}
+	verify, err := r.newAdmin()(t.config, *own)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if why := adminAPIProven(ctx, verify); why != "" {
-		return "the " + own.ClientID + " client was bootstrapped but " + why, nil
+		return "the " + own.ClientID + " client was bootstrapped but " + why, false, nil
 	}
-	return "", nil
+	return "", false, nil
+}
+
+// rotateClientSecret puts a new random secret in the Secret of the client of the operator, with the resourceVersion that the pass
+// read, before a bootstrap sends it to Keycloak (W of lsn-main's ruling M3 on 6270e979): the former secret, which a revocation may have
+// stopped, never reaches Keycloak again, and a secret that the owner of the client made is never replaced by it. A patch that fails
+// ends the pass before any write.
+func (r *SuitePlatformReconciler) rotateClientSecret(ctx context.Context, creds *corev1.Secret) (string, error) {
+	if creds == nil || creds.ResourceVersion == "" {
+		return "", errNoResourceVersion
+	}
+	patch := client.MergeFromWithOptions(creds.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	if creds.Data == nil {
+		creds.Data = map[string][]byte{}
+	}
+	secret := infra.Password()
+	creds.Data[keyClientSecret] = []byte(secret)
+	if err := logConflict(ctx, creds, r.Patch(ctx, creds, patch)); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// stoppedText is the reason of a pass that found the client of the operator stopped in Keycloak (E and E' of lsn-main's ruling M3 on
+// 6270e979): nothing is written to it, on any path; the refused text, the owner who sets it back, and the clause of the mark, which
+// ends on the lever of F1 on an external Keycloak with the mark of this target.
+func stoppedText(t bootstrapTarget, own string) string {
+	clause := ""
+	if t.creds != nil {
+		clause = legacyClauseOf(t, t.creds, true)
+	}
+	stop := refusedRevocationStop(t)
+	if t.givenSecret != "" {
+		// The whole rule here, on both targets: this text is not a refused pass, and has the room.
+		stop = strings.TrimSuffix(revocationStop, "; if not: ") + "; " + stoppedNever + "; if it is neither a revocation nor a stop: "
+	}
+	return "the client " + capText(own) + " is disabled in Keycloak, its service accounts are off, it is public or bearer-only, " +
+		"or Keycloak does not say: the operator writes nothing to it, and only the owner of the revocation enables it again, in " +
+		"Keycloak; if you did not change it, ask who did; " + stop + "its owner sets it back, in Keycloak (identity.md, A refused " +
+		"client)" + clause
 }
 
 // markBootstrapped writes the credentials of the operator's client and the target they
@@ -1500,22 +1571,6 @@ func logConflict(ctx context.Context, creds *corev1.Secret, err error) error {
 	return err
 }
 
-// setAnnotations sets (or, for an empty value, removes) annotations of the Secret of the operator's client in one patch.
-func (r *SuitePlatformReconciler) setAnnotations(ctx context.Context, creds *corev1.Secret, values map[string]string) error {
-	patch := client.MergeFrom(creds.DeepCopy())
-	for key, value := range values {
-		if value == "" {
-			delete(creds.Annotations, key)
-			continue
-		}
-		if creds.Annotations == nil {
-			creds.Annotations = map[string]string{}
-		}
-		creds.Annotations[key] = value
-	}
-	return r.Patch(ctx, creds, patch)
-}
-
 // moveOperatorClient moves a platform from the client lsn-operator of the operator v0.5,
 // shared by the platforms of one Keycloak, to its own client. The new client is
 // bootstrapped with the admin of the target, then written to the Secret, and only then is
@@ -1545,7 +1600,8 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 		gone = true
 	}
 	if err == nil && why == "" {
-		why, err = r.bootstrapWith(ctx, sp, t, admin, own)
+		// The move makes a fresh secret at each pass and stores it only once the client works: no rotate.
+		why, _, err = r.bootstrapWith(ctx, sp, t, admin, &own, false)
 	}
 	if err != nil {
 		return "", "", err
@@ -2103,50 +2159,77 @@ func managedTarget(sp *lasuitev1alpha1.SuitePlatform, kc *unstructured.Unstructu
 
 // bootstrap creates or realigns the operator's client in the master realm with the admin,
 // tagged with the SuitePlatform that owns it, and returns why it could not. A client of
-// that name that another owner tagged is left alone.
-func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCredentials, owner, hint, gate string) string {
-	want := keycloak.OIDCClient{
-		ClientID: own.ClientID, Enabled: true, ServiceAccountsEnabled: true, Secret: own.Secret,
-		Attributes: map[string]string{keycloak.ManagedAttribute: owner},
-	}
+// that name that another owner tagged is left alone, and one that a person stopped (disabled,
+// its service accounts off, public, bearer-only, or a read that does not say) gets no write:
+// why is then the text stopped, and the second result is true (E and E' of lsn-main's ruling M3
+// on 6270e979). A stop made between the read and the update is overwritten: Keycloak has no
+// conditional update (a residual of identity.md). rotate, when set, gives the secret to send,
+// stored in the Secret of the client first; own then holds it; an error of rotate ends the
+// pass before any write.
+func bootstrap(ctx context.Context, admin keycloak.Admin, own *keycloak.ClientCredentials, owner, hint, gate, stopped string,
+	rotate func() (string, error)) (string, bool, error) {
 	found, err := admin.FindClient(ctx, keycloak.MasterRealm, own.ClientID)
 	var id string
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
+		want, err := bootstrapWant(own, owner, rotate)
+		if err != nil {
+			return "", false, err
+		}
 		if id, err = admin.CreateClient(ctx, keycloak.MasterRealm, want); err != nil {
-			return "cannot create the lsn-operator client: " + keycloakText(ctx, err)
+			return "cannot create the lsn-operator client: " + keycloakText(ctx, err), false, nil
 		}
 	case errors.Is(err, keycloak.ErrUnauthorized):
-		return "the admin of the master realm cannot log in: " + hint + ": " + keycloakText(ctx, err)
+		return "the admin of the master realm cannot log in: " + hint + ": " + keycloakText(ctx, err), false, nil
 	case err != nil:
-		return "cannot read the lsn-operator client: " + keycloakText(ctx, err)
+		return "cannot read the lsn-operator client: " + keycloakText(ctx, err), false, nil
 	case !found.Managed():
 		return fmt.Sprintf("the master realm has a client %s that the operator did not create (no %s attribute); "+
 			"it is left alone: ask who made it; if a person or another platform may use it, or you cannot tell, keep it and tell its "+
 			"owner (the platform waits); %sremove it (tagging it would make the operator take it over, with its roles)", own.ClientID,
-			keycloak.ManagedAttribute, gate)
+			keycloak.ManagedAttribute, gate), false, nil
 	case found.Owner() != owner && found.Owner() != keycloak.LegacyOwner:
 		return fmt.Sprintf("the client %s of the master realm belongs to %s, which the operator leaves alone",
-			own.ClientID, ownerText(found.Owner()))
+			own.ClientID, ownerText(found.Owner())), false, nil
+	case found.Stopped():
+		return stopped, true, nil
 	default:
+		want, err := bootstrapWant(own, owner, rotate)
+		if err != nil {
+			return "", false, err
+		}
 		want.ID = found.ID
 		id = found.ID
 		if err := admin.UpdateClient(ctx, keycloak.MasterRealm, want); err != nil {
-			return "cannot update the lsn-operator client: " + keycloakText(ctx, err)
+			return "cannot update the lsn-operator client: " + keycloakText(ctx, err), false, nil
 		}
 	}
 	user, err := admin.ServiceAccountUserID(ctx, keycloak.MasterRealm, id)
 	if err != nil {
-		return "cannot read the service account of the lsn-operator client: " + keycloakText(ctx, err)
+		return "cannot read the service account of the lsn-operator client: " + keycloakText(ctx, err), false, nil
 	}
 	if err := admin.AddRealmRoles(ctx, keycloak.MasterRealm, user, "create-realm"); err != nil {
-		return "cannot grant create-realm to the lsn-operator client: " + keycloakText(ctx, err)
+		return "cannot grant create-realm to the lsn-operator client: " + keycloakText(ctx, err), false, nil
 	}
 	err = admin.AddDefaultClientScope(ctx, keycloak.MasterRealm, id, keycloak.AdminScope)
 	if err != nil && !errors.Is(err, keycloak.ErrScopeNotFound) {
-		return "cannot add the kc-admin-api scope to the lsn-operator client: " + keycloakText(ctx, err)
+		return "cannot add the kc-admin-api scope to the lsn-operator client: " + keycloakText(ctx, err), false, nil
 	}
-	return ""
+	return "", false, nil
+}
+
+// bootstrapWant is the client that a bootstrap sends: enabled, with its service account, tagged with its owner, and the secret of own,
+// a new one from rotate when it is set (W), which own then holds.
+func bootstrapWant(own *keycloak.ClientCredentials, owner string, rotate func() (string, error)) (keycloak.OIDCClient, error) {
+	if rotate != nil {
+		secret, err := rotate()
+		if err != nil {
+			return keycloak.OIDCClient{}, err
+		}
+		own.Secret = secret
+	}
+	return keycloak.OIDCClient{ClientID: own.ClientID, Enabled: true, ServiceAccountsEnabled: true, Secret: own.Secret,
+		Attributes: map[string]string{keycloak.ManagedAttribute: owner}}, nil
 }
 
 // operatorClientSecret returns the operator's client Secret, created with a generated

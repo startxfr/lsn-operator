@@ -604,7 +604,9 @@ func TestRevB20AForeignMarkWrittenDuringTheStepIsNotDeleted(t *testing.T) {
 // Killer of the surviving mutant M23 (the plain bootstrap clears the mark instead of keeping it): on an external Keycloak, a platform
 // that moved and whose step is still to do (the mark of this target) gets its own client made again (deleted in Keycloak, an admin
 // works). The record of that remake keeps the mark, so the step runs in the same pass: the roles of lsn-operator are given to
-// lsn-operator-dev, then lsn-operator is deleted. With a clear, nothing ever deletes lsn-operator on an external Keycloak.
+// lsn-operator-dev, then lsn-operator is deleted. With a clear, nothing ever deletes lsn-operator on an external Keycloak. Adapted (the
+// record gate and W, M3 of lsn-main's verdict on 6270e979): the remake is the unrecorded one (bootstrapped on another target: a record
+// of this target writes nothing to a gone client), and it sends a new secret, which the Secret holds.
 func TestRevB20AnEqualMarkSurvivesARemakeOfTheOwnClient(t *testing.T) {
 	d := newD3(t)
 	withKeycloak26(d)
@@ -614,14 +616,15 @@ func TestRevB20AnEqualMarkSurvivesARemakeOfTheOwnClient(t *testing.T) {
 	grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
 	markedOperatorSecret(t, d, "lsn-operator-dev", "fake-own", tg.marker)
 	s := mustCreds(t, d)
-	s.Annotations[annotationBootstrapped] = tg.marker
+	s.Annotations[annotationBootstrapped] = "url:https://kc-former.example.org"
 	if err := d.c.Update(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	// lsn-operator-dev is not in Keycloak: refused as gone (invalid_client), made again with the admin of the external Keycloak.
+	// lsn-operator-dev is not in Keycloak: made again with the admin of the external Keycloak, with a new secret.
 	why, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, tg)
-	if err != nil || why != "" || mustClient(t, d.fake, "lsn-operator-dev").Secret != "fake-own" {
-		t.Fatalf("no remake: why %q err %v", why, err)
+	if got := mustClient(t, d.fake, "lsn-operator-dev").Secret; err != nil || why != "" || got == "fake-own" ||
+		got != string(mustCreds(t, d).Data[keyClientSecret]) {
+		t.Fatalf("no remake with a new secret: why %q err %v", why, err)
 	}
 	gone := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil
 	if !gone || !holdsRealm(heldRoles(t, d), "acme-realm") || d.annotations()[annotationLegacyPending] != "" {

@@ -150,6 +150,8 @@ func TestTheRefusedMarkNeverChangesAGate(t *testing.T) {
 
 // TestAFailedPatchOfTheRefusedMarkFailsClosed: the patch that sets the mark (a refused client, an admin given) or clears it (a client
 // that works, a retire pending) fails: the pass ends with the error, before any re-make, delete or retire; the next pass does it all.
+// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): in "set", the next pass writes the mark and nothing to the client
+// (no re-make under the record); the given Secret waits.
 func TestAFailedPatchOfTheRefusedMarkFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	t.Run("set", func(t *testing.T) {
@@ -166,8 +168,8 @@ func TestAFailedPatchOfTheRefusedMarkFailsClosed(t *testing.T) {
 			d.annotations()[annotationBootstrapped] != "kc-uid" || d.annotations()[annotationClientRefused] != "" {
 			t.Errorf("after the failed patch: %+v %v", gateSnapshot(t, d), d.annotations())
 		}
-		if why, _ := d.pass(); why != "" || d.given() || d.annotations()[annotationClientRefused] != "" ||
-			d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") == nil {
+		if why, _ := d.pass(); !strings.Contains(why, refusedGateWhy) || !d.given() ||
+			d.annotations()[annotationClientRefused] != "kc-uid" || d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil {
 			t.Errorf("next pass: why %q %+v %v", why, gateSnapshot(t, d), d.annotations())
 		}
 	})
@@ -232,12 +234,15 @@ func TestTheRefusedMarkIsWrittenOncePerChange(t *testing.T) {
 
 // TestNoRefusedMarkOutlivesAnInjectedFailure: the re-make of a refused client, with the mark set or not before it, fails at each call
 // in turn (alone, or with all that follows: a crash); after three passes the client works, the mark is gone, and a steady pass
-// writes nothing.
+// writes nothing. Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the re-make comes after the way out, the delete of
+// the Secret of the client (wayOutSetup), in both setups; the patch of a new secret (W) is one of the calls that fail in turn.
 func TestNoRefusedMarkOutlivesAnInjectedFailure(t *testing.T) {
 	for name, setup := range map[string]func(h *rv){
 		"refused then given": func(h *rv) {
 			_, _, _ = h.pass()
 			h.f.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
+			_, _, _ = h.pass()
+			wayOutSetup(h)
 			giveSetup(h)
 		},
 		"refused twice with no admin, then given": func(h *rv) {
@@ -248,6 +253,7 @@ func TestNoRefusedMarkOutlivesAnInjectedFailure(t *testing.T) {
 			if h.creds().Annotations[annotationClientRefused] != "kc-uid" {
 				h.t.Fatalf("setup: no mark %v", h.creds().Annotations)
 			}
+			wayOutSetup(h)
 			giveSetup(h)
 		},
 	} {
@@ -283,10 +289,17 @@ func TestNoRefusedMarkOutlivesAnInjectedFailure(t *testing.T) {
 	}
 }
 
-// TestARegeneratedSecretComesBackAfterANewURL holds what identity.md says of a regenerate: it revokes only while the record holds. On
-// an external Keycloak whose admin works, the same Keycloak reached under another URL (another marker: no record) is a bootstrap,
-// which realigns the client with the clientSecret of the Secret: the regenerate is undone, so the Secret is deleted too.
-func TestARegeneratedSecretComesBackAfterANewURL(t *testing.T) {
+// wayOutSetup is the way out of a refused client: the delete of the Secret of the client (the record gate, M3 of lsn-main's verdict on
+// 6270e979).
+func wayOutSetup(h *rv) {
+	_ = h.c.Delete(context.Background(), h.creds())
+}
+
+// TestARegeneratedSecretNeverComesBackAfterANewURL: on an external Keycloak whose admin works, the same Keycloak reached under another
+// URL (another marker: no record) is a bootstrap. Adapted and inverted (W, M3 of lsn-main's verdict on 6270e979; it held the former
+// flaw, the secret of the Secret written back): the bootstrap sends a new random secret, stored in the Secret first, never the former
+// one, and never keeps the one that the owner regenerated either.
+func TestARegeneratedSecretNeverComesBackAfterANewURL(t *testing.T) {
 	ctx := context.Background()
 	url := "https://kc.example.org"
 	h := newRV(t, func(h *rv) {
@@ -308,21 +321,24 @@ func TestARegeneratedSecretComesBackAfterANewURL(t *testing.T) {
 	}
 	url = "https://sso.example.org" // the same Keycloak under another name
 	why, _, err := h.pass()
-	// As identity.md says: a new endpoint URL is a bootstrap, which writes the clientSecret of the Secret back; after a regenerate,
-	// also delete the Secret.
-	if got := h.f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret; got != old {
-		t.Errorf("a bootstrap under a new URL did not write the secret of the Secret back (why %q err %v): identity.md is wrong", why, err)
+	got := h.f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret
+	if got == old || got == "fake-regenerated" || got != string(h.creds().Data[keyClientSecret]) {
+		t.Errorf("a bootstrap under a new URL: the client holds the former secret %v, the regenerated one %v, or not the new one of "+
+			"its Secret (why %q err %v)", got == old, got == "fake-regenerated", why, err)
 	}
 }
 
-// TestARegeneratedSecretComesBackAfterAHalfMadeRemake: the same sentence, on a managed Keycloak: a refused client re-made with a
-// given admin, half way (the grant of create-realm fails: the client is there with the secret of the Secret, the record gone). An admin
-// of Keycloak regenerates its secret, to revoke it: the next pass, with the given admin still there, realigns it with the old secret.
-func TestARegeneratedSecretComesBackAfterAHalfMadeRemake(t *testing.T) {
+// TestARegeneratedSecretNeverComesBackAfterAHalfMadeRemake: the same, on a managed Keycloak: a refused client re-made with a given admin
+// after the way out, half way (the grant of create-realm fails: the client is there with the secret of the Secret, no record). An admin
+// of Keycloak regenerates its secret, to revoke it: the next pass, with the given admin still there, realigns it. Adapted and inverted
+// (the record gate and W, M3 of lsn-main's verdict on 6270e979): with a new random secret, never the former one.
+func TestARegeneratedSecretNeverComesBackAfterAHalfMadeRemake(t *testing.T) {
 	ctx := context.Background()
 	setup := func(h *rv) {
 		_, _, _ = h.pass()
 		h.f.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
+		_, _, _ = h.pass()
+		wayOutSetup(h)
 		giveSetup(h)
 	}
 	clean := newRV(t, setup)
@@ -349,10 +365,10 @@ func TestARegeneratedSecretComesBackAfterAHalfMadeRemake(t *testing.T) {
 		t.Fatal(err)
 	}
 	why, _, err := h.pass()
-	// As identity.md says: a remake that stopped half way is a bootstrap, which writes the clientSecret of the Secret back.
-	if got := h.f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret; got != old {
-		t.Errorf("the half-made remake did not write the secret of the Secret back (why %q err %v, ann %v): identity.md is wrong",
-			why, err, h.creds().Annotations)
+	if got := h.f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret; got == old || got == "fake-regenerated" ||
+		got != string(h.creds().Data[keyClientSecret]) {
+		t.Errorf("the half-made remake: the former secret %v, the regenerated one %v, or not the new one of its Secret (why %q err %v, "+
+			"ann %v)", got == old, got == "fake-regenerated", why, err, h.creds().Annotations)
 	}
 }
 
@@ -371,7 +387,8 @@ func TestTheOrderNeverShowsForAnotherKeycloak(t *testing.T) {
 }
 
 // TestARemakeWithTheAdminOfTheTargetClearsTheMark kills M13: on an external Keycloak whose admin works, a refused client is made
-// again in the same pass (with the admin of adminSecretRef, not a given one): the mark goes with the record.
+// again (with the admin of adminSecretRef, not a given one): the mark goes with the record. Adapted (the record gate, M3 of lsn-main's
+// verdict on 6270e979): not in the refused pass, which writes nothing and keeps the mark, but after the way out.
 func TestARemakeWithTheAdminOfTheTargetClearsTheMark(t *testing.T) {
 	d := newD3(t)
 	ctx := context.Background()
@@ -381,6 +398,13 @@ func TestARemakeWithTheAdminOfTheTargetClearsTheMark(t *testing.T) {
 	}
 	d.own = true
 	d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
+	if why, _, err := d.r.bootstrapOperatorClient(ctx, d.sp, ext); !strings.Contains(why, refusedGateWhy) || err != nil ||
+		d.annotations()[annotationClientRefused] != ext.marker || d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil {
+		t.Errorf("the refused pass: why %q err %v annotations %v", why, err, d.annotations())
+	}
+	if err := d.c.Delete(ctx, mustCreds(t, d)); err != nil {
+		t.Fatal(err)
+	}
 	if why, _, err := d.r.bootstrapOperatorClient(ctx, d.sp, ext); why != "" || err != nil ||
 		d.annotations()[annotationClientRefused] != "" || d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") == nil {
 		t.Errorf("why %q err %v annotations %v", why, err, d.annotations())
@@ -458,11 +482,12 @@ func changeOperatorClient(t *testing.T, d *d3, change func(c *keycloak.OIDCClien
 	}
 }
 
-// TestARegenerateThenADisableBringsTheSecretBack: identity.md (A refused client) says that a regenerate revokes only while the record
-// holds and the client stays enabled and in place: an admin of Keycloak who regenerates the secret after a leak and then also disables
-// (or deletes) the client, while an admin works (always on an external Keycloak), gets the secret of the Secret back on the client,
-// enabled; so after a regenerate the Secret is deleted too (after lsn-security's reviewer A on 343cbc4c).
-func TestARegenerateThenADisableBringsTheSecretBack(t *testing.T) {
+// TestARegenerateThenADisableNeverBringsTheSecretBack: an admin of Keycloak who regenerates the secret after a leak and then also
+// disables (or deletes) the client, while an admin works (always on an external Keycloak), after lsn-security's reviewer A on
+// 343cbc4c. Adapted and inverted (the record gate and E, M3 of lsn-main's verdict on 6270e979; it held the former flaw, the secret of
+// the Secret back on the client, enabled): nothing is written to the client, which stays disabled, or gone, and never holds the secret
+// of the Secret again.
+func TestARegenerateThenADisableNeverBringsTheSecretBack(t *testing.T) {
 	for _, then := range []string{"disable", "delete"} {
 		for _, target := range []string{"external", "managed"} {
 			d := newD3(t)
@@ -499,10 +524,9 @@ func TestARegenerateThenADisableBringsTheSecretBack(t *testing.T) {
 			for range 2 {
 				pass()
 			}
-			// As identity.md says: a client disabled or deleted while an admin works is a bootstrap, which writes the clientSecret of the
-			// Secret back; after a regenerate, also delete the Secret (the way out).
-			if c := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); c == nil || c.Secret != leaked || !c.Enabled {
-				t.Errorf("%s/%s: the client did not come back with the secret of the Secret: identity.md is wrong", then, target)
+			if c := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); c != nil && (c.Secret == leaked || c.Enabled) {
+				t.Errorf("%s/%s: the client came back, enabled %v, with the secret of the Secret %v", then, target, c.Enabled,
+					c.Secret == leaked)
 			}
 		}
 	}

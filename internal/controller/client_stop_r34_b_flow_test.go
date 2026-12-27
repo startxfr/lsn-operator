@@ -218,8 +218,11 @@ func TestRevB34TheVerifyExitIsWrapped(t *testing.T) {
 					x := revb34New(t, &w)
 					why, _ := x.pass(t)
 					at := fmt.Sprintf("%s, verify %s, external %v, mark %q", sname, vname, external, mark)
-					if !strings.Contains(why, " client was bootstrapped but ") {
-						t.Fatalf("setup %s: not the verify exit: %q", at, why)
+					// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a refused pass writes nothing, so its text is
+					// the gate's; the verify exit is reached when the client is neither recorded nor refused.
+					if sname != "neither recorded nor refused" && !strings.Contains(why, refusedGateWhy) ||
+						sname == "neither recorded nor refused" && !strings.Contains(why, " client was bootstrapped but ") {
+						t.Fatalf("setup %s: not the verify exit (or the gate, refused): %q", at, why)
 					}
 					n++
 					if c := strings.Count(why, "of the operator v0.5 is still to do"); c > 1 {
@@ -248,10 +251,13 @@ func TestRevB34EveryBootstrapExitIsWrapped(t *testing.T) {
 		"lookup no answer": {adminFindErr: keycloak.TransportError("find client", context.DeadlineExceeded)},
 		"another owner":    {foreignTag: true},
 	}
+	// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): the refused states give the gate's text; the exits of bootstrap()
+	// are reached in the added state where the client is neither recorded nor refused.
 	states := map[string]revb34World{
-		"first refused pass":      {bootstrapped: true},
-		"second refused pass":     {bootstrapped: true, refused: true},
-		"refused, record dropped": {refused: true},
+		"first refused pass":           {bootstrapped: true},
+		"second refused pass":          {bootstrapped: true, refused: true},
+		"refused, record dropped":      {refused: true},
+		"neither recorded nor refused": {},
 	}
 	n := 0
 	for sname, st := range states {
@@ -263,11 +269,13 @@ func TestRevB34EveryBootstrapExitIsWrapped(t *testing.T) {
 					x := revb34New(t, &w)
 					why, _ := x.pass(t)
 					at := fmt.Sprintf("%s, %s, external %v, mark %q", sname, ename, external, mark)
-					if !strings.Contains(why, "cannot read the lsn-operator client") && !strings.Contains(why, "which the operator leaves alone") {
-						t.Fatalf("setup %s: not the exit of bootstrap(): %q", at, why)
+					neither := sname == "neither recorded nor refused"
+					if !neither && !strings.Contains(why, refusedGateWhy) || neither &&
+						!strings.Contains(why, "cannot read the lsn-operator client") && !strings.Contains(why, "which the operator leaves alone") {
+						t.Fatalf("setup %s: not the exit of bootstrap() (or the gate, refused): %q", at, why)
 					}
 					n++
-					if !strings.Contains(why, refusedRevocationStop(x.target)) {
+					if !neither && !strings.Contains(why, refusedRevocationStop(x.target)) {
 						t.Errorf("(b) %s: the client is recorded as refused and the text has no refusedRevocationStop: %q", at, why)
 					}
 					if external && mark == "own" {

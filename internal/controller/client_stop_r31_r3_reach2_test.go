@@ -101,12 +101,14 @@ func TestR3FirstRefusedPassNoAnswerRevives(t *testing.T) {
 		}
 		why, _ := run()
 		t.Logf("external %v, pass 1: %q", external, why)
-		want := "an admin of the operator enables it again (identity.md, A refused client)"
+		// Adapted (E and lsn-main's short managed form, M3 of its verdict on 6270e979): the operator never enables a disabled client;
+		// on an external Keycloak the whole rule, then F4's take-out.
+		want := "the operator never enables a disabled client (identity.md, A refused client)"
 		if external {
-			want = "an admin that the operator holds enables it again when Keycloak answers: take it out first (delete this platform's Secret <adminSecretRef>"
+			want = stoppedNever + ": take it out first (delete this platform's Secret <adminSecretRef>"
 		}
 		if !strings.Contains(why, want) {
-			t.Fatalf("external %v: the reason does not say that an admin of the operator enables the client again (F4): %q", external, why)
+			t.Fatalf("external %v: the reason does not say what the operator does with a stopped client (E, F4): %q", external, why)
 		}
 		takeOut() // the reader takes that admin out, as the text says
 		down = false
