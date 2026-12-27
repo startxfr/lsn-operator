@@ -557,8 +557,12 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(logins).To(ContainElement(keycloak.AdminPassword{Username: "temp-admin", Password: "initial"}))
 		created := fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-ctl-sp-kc")
 		Expect(created).NotTo(BeNil())
-		Expect(created.Secret).To(Equal(string(own.Data["clientSecret"])))
+		// Adapted (W of lsn-main's ruling M3 on 6270e979): the bootstrap puts a new random secret in the Secret first, then sends
+		// that one: the client holds the secret that the Secret holds after the pass, never the one it held before.
+		before := string(own.Data["clientSecret"])
 		Expect(k8sClient.Get(ctx, ownKey, own)).To(Succeed())
+		Expect(created.Secret).To(Equal(string(own.Data["clientSecret"])))
+		Expect(created.Secret).NotTo(Equal(before))
 		Expect(own.Annotations).To(HaveKeyWithValue("lasuite.startx.fr/bootstrapped-in", string(kc.GetUID())))
 
 		// Bootstrapped: later reconciles only log in with the operator's own client.
