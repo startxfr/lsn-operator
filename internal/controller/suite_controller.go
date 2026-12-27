@@ -244,16 +244,20 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 //   - a read that is forbidden or fails: hold and retry.
 func (r *SuiteReconciler) platformSideOfDelete(ctx context.Context, s *lasuitev1alpha1.Suite,
 	before *lasuitev1alpha1.SuiteStatus) (platformSide *lasuitev1alpha1.SuitePlatform, hold bool, err error) {
+	leftNoNamespace := "the realm and the clients of this Suite in Keycloak, whose secrets stay valid until someone removes them, " +
+		"and its OpenSearch user"
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	switch err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); {
 	case apierrors.IsNotFound(err):
+		// Released with no platform side, and said (C4-F1 of lsn-security's round 4: a gone platform and a namespace no longer
+		// enrolled wrote no Warning since round 3).
+		r.warn(s, "PlatformCleanupSkipped", "SuitePlatform %s does not exist any more: the operator releases this Suite with no "+
+			"cleanup on the platform side; left for the cluster admin: %s", s.Spec.PlatformRef.Name, leftNoNamespace)
 		return nil, false, nil
 	case err != nil:
 		return nil, true, err
 	}
 	kind, reason, why := platformNamespaceStopKind(ctx, r.reader(), sp)
-	leftNoNamespace := "the realm and the clients of this Suite in Keycloak, whose secrets stay valid until someone removes them, " +
-		"and its OpenSearch user"
 	switch {
 	case kind == nsOK:
 		return sp, false, nil
@@ -491,7 +495,8 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		// A delete with no platform side has said what it leaves in the Warning of platformSideOfDelete: no second Warning from the
 		// same pass (A3' of lsn-main's round-3 verdict).
 		if !enrolled && platformSide != nil {
-			left := "its OpenSearch user and Secret, its realm and its clients, which status.identityResiduals of the platform lists"
+			left := "its OpenSearch user and Secret, its realm and its clients in Keycloak, whose secrets stay valid until someone " +
+				"removes them, which status.identityResiduals of the platform lists" // RA4 SHOULD-2
 			if rightOnly {
 				left = "its OpenSearch user and Secret; its clients in Keycloak are still revoked"
 			}
