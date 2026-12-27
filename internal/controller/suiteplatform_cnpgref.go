@@ -47,7 +47,7 @@ func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, msg)
 		return "", keycloakPoll, nil
 	}
-	if r.Access != nil && ns != sp.Spec.Namespace {
+	if ns != sp.Spec.Namespace {
 		if stop, err := r.checkRefNamespace(ctx, sp, ns, name); err != nil || stop {
 			return "", keycloakPoll, err
 		}
@@ -266,6 +266,16 @@ func (r *SuitePlatformReconciler) holdsSuites(ctx context.Context, namespace str
 // of the cluster (ADR-0028), and never where the admins of a team read Secrets: not in a namespace of Suites or apps, nor one
 // that is enrolled for a platform. It reports in IdentityReady, and returns stop when the reconcile must not go on.
 func (r *SuitePlatformReconciler) checkRefNamespace(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, ns, name string) (bool, error) {
+	// The namespace of another platform first, read live (P1b): nothing is written or deleted there, not even the role password
+	// Secret that a namespace of teams would lose below.
+	if reason, why := platformNamespaceVerdict(ctx, r.reader(), ns, sp.Name, roleCNPGRef); why != "" {
+		setIdentity(sp, metav1.ConditionFalse, reason, fmt.Sprintf(
+			"the CloudNativePG cluster %s/%s is in a namespace where the operator may not write: %s", ns, name, why))
+		return true, nil
+	}
+	if r.Access == nil {
+		return false, nil
+	}
 	refusal, err := r.Access.Managed(ctx, ns)
 	if err != nil {
 		return false, err

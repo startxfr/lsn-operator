@@ -92,6 +92,11 @@ func (r *SuiteReconciler) freshTransport(ctx context.Context, sp *lasuitev1alpha
 		// HTTP URL. The pass fails, and asks again.
 		return fmt.Errorf("read SuitePlatform %s again: %w", sp.Name, err)
 	}
+	if fresh.UID != sp.UID {
+		// Another object of that name (the platform deleted and made again): its status says nothing of the platform that the pass
+		// checked. The pass fails, and starts again from a new read (A3' of lsn-main's round-3 verdict).
+		return fmt.Errorf("read SuitePlatform %s again: another object of that name (UID %s, not %s)", sp.Name, fresh.UID, sp.UID)
+	}
 	fresh.Status.DeepCopyInto(&sp.Status)
 	return nil
 }
@@ -983,6 +988,12 @@ func (r *SuiteReconciler) deleteRealm(ctx context.Context, s *lasuitev1alpha1.Su
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
 		return client.IgnoreNotFound(err)
 	}
+	return r.deleteRealmOf(ctx, s, sp)
+}
+
+// deleteRealmOf is deleteRealm on sp, the SuitePlatform that the caller read and checked (A1' of lsn-main's round-3 verdict): the
+// delete of a Suite reads its platform once.
+func (r *SuiteReconciler) deleteRealmOf(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) error {
 	if !identity.UsesManagedIdentity(s, sp) {
 		return nil
 	}

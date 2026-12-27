@@ -254,6 +254,19 @@ func (r *SuitePlatformReconciler) setS3EndpointsOpen(ctx context.Context, sp *la
 	return nil
 }
 
+// conflictClears are the conditions of a platform that a NamespaceConflict removes: the identity (its Suites gate on IdentityReady),
+// the transport of Keycloak and the check of the backup key, all said by passes that may have read the namespace of another platform.
+var conflictClears = []string{lasuitev1alpha1.ConditionIdentityReady, lasuitev1alpha1.ConditionKeycloakOverHTTP,
+	lasuitev1alpha1.ConditionKeycloakRouteAnswers, lasuitev1alpha1.ConditionHTTPCloseBlocked,
+	lasuitev1alpha1.ConditionBackupKeyUnverified}
+
+// clearOnConflict removes the conditions of conflictClears from a platform whose namespace is another's.
+func clearOnConflict(sp *lasuitev1alpha1.SuitePlatform) {
+	for _, t := range conflictClears {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, t)
+	}
+}
+
 // ensureNamespace checks the platform namespace and sets the conditions. The operator does not create it (ADR-0028): the
 // cluster admin does, with the RoleBinding that gives the operator the right to write there, and without them nothing is
 // done in it. It returns true when it stopped for that reason. A namespace that has the right and no label of a platform
@@ -272,27 +285,51 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 	case refusal != nil:
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, refusal.Reason, refusal.Message)
 		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, true, nil
-	case !ns.DeletionTimestamp.IsZero():
-		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceTerminating,
-			fmt.Sprintf("namespace %s is being deleted; the cluster admin creates it again once it is gone", name))
-		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, false, nil
 	}
+	// The label of another platform first, whatever the namespace is going through (A-F2 of the v0.11.4 review: a taken namespace
+	// that is being deleted was no conflict before).
 	owner, labelled := ns.Labels[lasuitev1alpha1.LabelPlatform]
 	if labelled && owner != sp.Name {
-		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
-			fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner))
-		return ctrl.Result{}, false, nil
+		msg := fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner)
+		if owner == "" {
+			// An empty value names no platform (A3' of lsn-main's round-3 verdict): say so, as the Suites do.
+			msg = fmt.Sprintf("namespace %s carries the label %s with an empty value, not the name of this platform", name,
+				lasuitev1alpha1.LabelPlatform)
+		}
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict, msg)
+		// The pass ends here: the namespace is another platform's, so no identity, egress or provider work may read or write in it
+		// (P1 of lsn-security, pre-existing since v0.2). What an earlier pass said about the identity, its transport and its
+		// backups goes too, so that no Suite reads this platform as ready (A-F4 of the v0.11.4 review).
+		clearOnConflict(sp)
+		return ctrl.Result{}, true, nil
+	}
+	if !ns.DeletionTimestamp.IsZero() {
+		// A namespace that is being deleted is no place to write the state of Keycloak: the pass ends here too (A-F2).
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceTerminating,
+			fmt.Sprintf("namespace %s is being deleted; the cluster admin creates it again once it is gone", name))
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, true, nil
 	}
 	if !labelled {
-		patch := client.MergeFrom(ns.DeepCopy())
+		// The patch carries the resourceVersion that was read: of two platforms that label one namespace in the same moment, the
+		// second gets a Conflict and reads the label of the first at its next pass (P1b).
+		patch := client.MergeFromWithOptions(ns.DeepCopy(), client.MergeFromWithOptimisticLock{})
 		if ns.Labels == nil {
 			ns.Labels = map[string]string{}
 		}
 		ns.Labels[lasuitev1alpha1.LabelPlatform] = sp.Name
 		if err := r.Patch(ctx, ns, patch); err != nil {
-			return ctrl.Result{}, false, err
+			return ctrl.Result{}, true, err
 		}
 		log.Info("labelled the platform namespace", "namespace", name)
+	}
+	// The live label decides, not the copy that was read or patched (P1b): no identity, egress or provider work goes on in a
+	// namespace whose label does not name this platform now.
+	if reason, why := platformNamespaceVerdict(ctx, r.reader(), name, sp.Name, rolePlatform); why != "" {
+		if reason == lasuitev1alpha1.ReasonNamespaceConflict {
+			clearOnConflict(sp) // the conflict that the live re-read finds clears them too (A3 of lsn-main's round-2 verdict)
+		}
+		setState(&sp.Status.Conditions, sp.Generation, namespaceStopState(sp, reason), reason, why)
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, true, nil
 	}
 
 	setState(&sp.Status.Conditions, sp.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled,

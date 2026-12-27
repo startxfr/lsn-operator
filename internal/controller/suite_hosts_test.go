@@ -61,7 +61,9 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 				t.Errorf("%s, %s: the apps get %+v, want refused %v", app, tc.name, refusal, tc.refused)
 			}
 			// The Suite: the hostname check needs no platform (here no access checker, so allowedDomains is the apps' only).
-			got, err := (&SuiteReconciler{}).guardrails(context.Background(), s, sp)
+			// The namespace of the platform carries its label, as the platform pass leaves it: guardrails reads it live first (P1b).
+			cl := fake.NewClientBuilder().WithScheme(recordScheme(t)).WithObjects(p1bOwnNamespace(sp)).Build()
+			got, err := (&SuiteReconciler{Client: cl}).guardrails(context.Background(), s, sp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +132,10 @@ func TestTheNamespaceComesBeforeTheHosts(t *testing.T) {
 	sp.Spec.AllowedNamespaces = []string{"other"}
 	s.Spec.Apps.Docs.Hostname = "Docs.example.com"
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s.Namespace}}
-	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build(), Access: &access.Checker{}}
+	// The namespace of the platform, labelled as its pass leaves it: guardrails reads it live first (P1b).
+	sp.Spec.Namespace = "lasuite-fake-p"
+	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, p1bOwnNamespace(sp)).Build(),
+		Access: &access.Checker{}}
 	refusal, err := r.guardrails(context.Background(), s, sp)
 	if err != nil || refusal == nil || refusal.Reason != lasuitev1alpha1.ReasonNamespaceNotAllowed {
 		t.Errorf("a refused namespace and a refused host: %+v %v, want NamespaceNotAllowed", refusal, err)
