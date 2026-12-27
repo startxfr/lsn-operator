@@ -82,6 +82,7 @@ type r34m3World struct {
 	stop      string            // "", "disabled", "sa-off", "public", "bearer", "unread", "deleted"
 	given     bool              // managed: the initial admin refused, an admin given in the bootstrap-admin Secret
 	failPatch bool              // the patch of the Secret of the client fails
+	race      bool              // another writer changes the Secret of the client between the read of the pass and its patch
 }
 
 type r34m3Run struct {
@@ -161,6 +162,17 @@ func r34m3New(t *testing.T, w r34m3World) *r34m3Run {
 			if w.failPatch {
 				*log = append(*log, "patch failed")
 				return errors.New("fake: the patch fails")
+			}
+			if w.race {
+				other := &corev1.Secret{}
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(obj), other); err != nil {
+					return err
+				}
+				other.Data[keyClientSecret] = []byte("fake-other-writer")
+				if err := cl.Update(ctx, other); err != nil {
+					return err
+				}
+				*log = append(*log, "other writer")
 			}
 			if s != nil {
 				*log = append(*log, "patch "+string(s.Data[keyClientSecret]))
@@ -303,7 +315,8 @@ func TestR34TheWayOutBringsANewSecretAndEnablesNothing(t *testing.T) {
 
 // TestR34TheNewSecretIsStoredBeforeItIsSent (W): a bootstrap that creates or updates the client puts a new random secret in the Secret
 // first, then sends that one: never the secret that the Secret held, and the client ends with the secret that the Secret holds. A patch
-// that fails ends the pass with its error and no write.
+// that fails ends the pass with its error and no write, and so does a patch after another writer changed the Secret (the patch holds
+// the resourceVersion that the pass read: the survivor W-no-optimistic-lock of the round-33 mutants).
 func TestR34TheNewSecretIsStoredBeforeItIsSent(t *testing.T) {
 	for _, external := range []bool{true, false} {
 		for _, stop := range []string{"deleted", ""} {
@@ -336,6 +349,18 @@ func TestR34TheNewSecretIsStoredBeforeItIsSent(t *testing.T) {
 			}
 			if c := y.f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); stop == "" && (c == nil || c.Secret != "fake-old") {
 				t.Errorf("%s: a failed patch changed the client", at)
+			}
+			// Another writer changes the Secret between the read of the pass and its patch: the patch carries the resourceVersion
+			// that the pass read and is refused; no write, and the value of the other writer stays.
+			z := r34m3New(t, r34m3World{external: external, stop: stop, race: true,
+				ann: map[string]string{annotationBootstrapped: "fake-other"}})
+			_, _, err = z.pass(t)
+			if err == nil || z.writes() != 0 || string(z.creds(t).Data[keyClientSecret]) != "fake-other-writer" {
+				t.Errorf("%s: a concurrent change of the Secret: err %v, %d writes, log %v", at, err, z.writes(),
+					redactR34(*z.log, string(z.creds(t).Data[keyClientSecret])))
+			}
+			if c := z.f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); stop == "" && (c == nil || c.Secret != "fake-old") {
+				t.Errorf("%s: a concurrent change of the Secret changed the client", at)
 			}
 		}
 	}
