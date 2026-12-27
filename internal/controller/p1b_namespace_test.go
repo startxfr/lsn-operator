@@ -211,6 +211,7 @@ func newP1bWorld(t *testing.T, c p1bCase, deleting bool) *p1bWorld {
 	}
 	w.cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&lasuitev1alpha1.SuitePlatform{}, &lasuitev1alpha1.Suite{}).WithInterceptorFuncs(funcs).Build()
+	w.cl = r33Wrap(w.cl) // the canary spec of round 33 masks the Secrets read and scans the writes
 	// The API reader is a client of its own (A4 of lsn-main's round-2 verdict): a verdict that reads the cache (cl) in its place
 	// leaves liveNS at 0, which the specs check.
 	w.reader = interceptor.NewClient(w.cl, interceptor.Funcs{

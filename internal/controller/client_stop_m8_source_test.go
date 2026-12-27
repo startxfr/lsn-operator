@@ -48,11 +48,19 @@ var m8OutOfScope = map[string]string{
 	"internal/apps/rescan":      "the rescan Job of the file scanner: no message",
 	"internal/chart":            "the chart loader: errors only",
 	"internal/infra": "the objects of the infrastructure (CNPG, Valkey, OpenSearch, S3) and their checks: its texts reach " +
-		"InfrastructureReady of a Suite; no Keycloak, admin or client procedure",
-	"internal/platform": "the detection of the platform and of its providers: its texts reach ProviderAvailable through " +
-		"ProviderMissing and KeycloakMissing; no admin, client or Secret procedure",
+		"InfrastructureReady of a Suite, and IdentityReady of a platform through ClusterReady and DatabaseReady (the Keycloak database, " +
+		"cnpgref), so every Suite copies them; no Keycloak, admin or client procedure; its texts are digested as a whole by " +
+		"TestRevC33TheOutOfScopeTextsThatReachIdentityReadyAreDigested (C33-F1)",
+	"internal/platform": "the detection of the platform and of its providers: its texts reach ProviderAvailable, and IdentityReady of " +
+		"a platform through KeycloakMissing and the missing providers of its database (ProviderMissing), so every Suite copies them; " +
+		"no admin, client or Secret procedure; its texts are digested as a whole by " +
+		"TestRevC33TheOutOfScopeTextsThatReachIdentityReadyAreDigested (C33-F1)",
 	"internal/release": "the Suite releases (fetch, verify, policy): its texts reach ReleaseResolved; no identity procedure",
 	"internal/render":  "the rendering of the charts: errors only",
+	"internal/valuepolicy": "the value paths of a chart that a user may never set (ADR-0029): its refusals reach ReleaseResolved " +
+		"(through internal/release) and the conditions of an app (through internal/render); no identity procedure (C33-F3)",
+	"internal/version": "the version of the operator binary, which the upgrade gate reads: its errors reach ReleaseResolved through " +
+		"internal/release; no identity procedure (C33-F3)",
 }
 
 // m8TextNames, when set by m8Source, are the names of the texts of every M8 package (consts and vars with a string value, funcs with a
@@ -147,6 +155,15 @@ func m8Declarations(t *testing.T, dir string, files map[string]*ast.File) map[st
 					case *ast.CallExpr:
 						if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "string" {
 							vals = append(vals, "c:string") // a conversion to a string: its text may be of runes or bytes
+							// The integers that it converts are its text too (C33-F4 of lsn-security's round on 46671af9).
+							for _, arg := range x.Args {
+								ast.Inspect(arg, func(a ast.Node) bool {
+									if lit, ok := a.(*ast.BasicLit); ok && lit.Kind == token.INT {
+										vals = append(vals, "n:"+lit.Value)
+									}
+									return true
+								})
+							}
 						}
 					case *ast.Ident:
 						if texts[x.Name] {
@@ -282,7 +299,7 @@ func TestNoM8PackageEmbedsAFile(t *testing.T) {
 }
 
 // TestEveryImportOfTheM8PackagesIsDigestedOrNamed (C-F2): every package of this module that a non-test file of an M8 package
-// imports is itself in m8Packages, or named in m8OutOfScope with its reason; an entry of m8OutOfScope that nothing imports fails too.
+// imports is itself in m8Packages, or named in m8OutOfScope with its reason; an entry of m8OutOfScope that nothing reaches fails too.
 func TestEveryImportOfTheM8PackagesIsDigestedOrNamed(t *testing.T) {
 	const module = "github.com/startxfr/lsn-operator/"
 	in := map[string]bool{"internal/controller": true}
@@ -308,9 +325,31 @@ func TestEveryImportOfTheM8PackagesIsDigestedOrNamed(t *testing.T) {
 			}
 		}
 	}
+	// An entry reached only through another package of the module is named too (C33-F3 of lsn-security's round on 46671af9,
+	// TestRevC33EveryModulePackageThatTheM8PackagesReachIsNamed walks those imports).
+	queue := make([]string, 0, len(seen))
+	for rel := range seen {
+		queue = append(queue, rel)
+	}
+	for len(queue) > 0 {
+		rel := queue[0]
+		queue = queue[1:]
+		for _, f := range m8Parse(t, filepath.Join("..", "..", filepath.FromSlash(rel))) {
+			for _, imp := range f.Imports {
+				path, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if next := strings.TrimPrefix(path, module); strings.HasPrefix(path, module) && !seen[next] {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+	}
 	for rel := range m8OutOfScope {
 		if !seen[rel] {
-			t.Errorf("m8OutOfScope names %s, which no M8 package imports", rel)
+			t.Errorf("m8OutOfScope names %s, which no M8 package reaches", rel)
 		}
 	}
 }

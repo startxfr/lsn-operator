@@ -128,7 +128,8 @@ func TestKeycloakRefusalIsATable(t *testing.T) {
 func TestNoAskFollowsTellTheOwnerInTheSameBranch(t *testing.T) {
 	// Widened (lsn-main's ruling on 55ee97a5): "tell the owners" too; a shared-client clause ends its branch with "stop there" or a period.
 	tell := regexp.MustCompile(`tell (the|its) owners?\b`)
-	branch := regexp.MustCompile(`stop there; if not: |; otherwise|; if not|otherwise, |\. `)
+	// "; if it is neither a revocation nor a stop: " is the joint of refusedRevocationStop since B-1 of lsn-main's round-32 verdict.
+	branch := regexp.MustCompile(`stop there; if not: |; otherwise|; if not|; if it is neither a revocation nor a stop: |otherwise, |\. `)
 	checked := 0
 	for _, external := range []bool{false, true} {
 		for _, mark := range []string{"", "foreign", "own"} {

@@ -60,8 +60,10 @@ func TestEverySecretCommandTurnsTheKubercOff(t *testing.T) {
 	// The real count, on purpose: a command on a Secret that loses its prefix changes it (X9), and any new command on a Secret in
 	// identity.md must update this count, so that its prefix is checked by a person too.
 	// 19: the read of the user name of the initial admin (M1 of lsn-main's verdict on 55ee97a5).
-	if n != 19 {
-		t.Errorf("%d commands on a Secret, want 19: update this count with the doc", n)
+	// 25: the six copies of R3-3's check that the Secret of adminSecretRef stays gone (lsn-main's round-32 verdict): the three notes of
+	// the next pass, To stop the operator, the stop of the tries of a revoked admin, and the rule of the keep in A refused client.
+	if n != 25 {
+		t.Errorf("%d commands on a Secret, want 25: update this count with the doc", n)
 	}
 }
 

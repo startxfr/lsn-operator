@@ -276,7 +276,7 @@ func revc29Reconcile(t *testing.T, external bool, mark string, st tag30State) st
 		}
 		return a, nil
 	}
-	ctx := context.Background()
+	ctx := r33Ctx(context.Background())
 	var err error
 	if external {
 		_, err = r.reconcileExternalKeycloak(ctx, sp)
@@ -345,13 +345,13 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 		"57ebae9c519fa5002153eb798928184607cebba9a46dcca9b6b67bba79678a92"},
 	{"identity.md", "A refused client, with invalid_request and bearer-only", "- **A refused client.**",
 		"First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
-		"37b415ccaab2d2220161d1e7798aaa9fea9d172169724d6a2c2836bf5692555c"},
+		"510c2a1570c4cd39d901162f4e45c1171701cd1f7df61a1155a1cd7dcd7ff5d3"},
 	{"identity.md", "To rotate", "First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
 		"To stop the operator, in this order:",
 		"d12f43d909aa1b6856af2d6d8e31b54e25fbce601fb0f1c5b255b6d056612f0b"},
 	// The end anchor stops before the word "Keycloak", which next to a digest reads as a key to gitleaks (the same text, the same digest).
 	{"identity.md", "To stop the operator", "To stop the operator, in this order:", "At a switch of",
-		"e4d733644ba419692a49dafd45d46cf62b468345ebf7b2141ad454226e76f66b"},
+		"1d55fb7f572c719e184db04f1e0a6706825fbb873c0dbd0416e66b808fe020b1"},
 	// C31 (lsn-main's verdict on 55ee97a5, M8): the paragraph of the mark, read whole; the same span and digest as
 	// TestRevC31TheMarkParagraphIsWhole.
 	{"identity.md", "A mark on the Secret", "A mark on the Secret of the client (`lasuite.startx.fr/legacy-client-pending`)",

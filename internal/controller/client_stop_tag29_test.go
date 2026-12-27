@@ -263,8 +263,7 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, it acts there too, " +
 			"within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret " +
 			"`<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that " +
-			"admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next " +
-			"sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A " +
+			"admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A " +
 			"refused client**) only once that owner decides that the step may run there (**Shared Keycloaks**, above).",
 		"A delete with no verdict (a `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note " +
 			"says so, and that the roles were copied; the mark and the admins stay, and no event ever says it (a residual); " +
@@ -310,7 +309,7 @@ func TestA404ThenANewcomerIsSaidAndFailsClosed(t *testing.T) {
 	if want := "the operator copied the roles of the client lsn-operator of the operator v0.5 that it may take over to " +
 		"lsn-operator-dev; another writer deleted that client first, and another lsn-operator appeared since, under another id" +
 		"; the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, it acts there too, " +
-		"within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) only once that owner decides that the step may run there (identity.md, Shared Keycloaks)"; note != want {
+		"within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) only once that owner decides that the step may run there (identity.md, Shared Keycloaks)"; note != want {
 		t.Errorf("note:\n got %q\nwant %q", note, want)
 	}
 	if exact+other != 0 {

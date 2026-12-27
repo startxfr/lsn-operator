@@ -3428,8 +3428,7 @@ func TestARefusedRecordedClientAsksToDeleteItsSecretFirst(t *testing.T) {
 		"or disable it, ask who did; "+refusedRevocationStop(bootstrapTarget{givenSecret: "x"})+"on a Keycloak that the operator runs, while another platform may log in with a tagged "+
 		"lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the "+
 		"operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, delete it first, for a "+
-		"new random secret, with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin, never in --from-literal) (identity.md, A "+
-		"new bootstrap); ")
+		"new random secret, with an admin given in the Secret dev-keycloak-bootstrap-admin (its password from stdin, never in --from-literal); ")
 	give := strings.Index(why, "give an admin of the master realm")
 	if order != 0 || give < order {
 		t.Errorf("second pass: why %q", why)
@@ -3764,8 +3763,8 @@ func TestAnUntaggedClientIsToBeRemovedNeverTagged(t *testing.T) {
 	why, note := d.pass()
 	// S5 of lsn-main's verdict on 2cf66ab0 + 35f05141: ask who made it, keep it under the doubt.
 	if !strings.Contains(why+note, "it is left alone: ask who made it; if a person or another platform may use it, or you cannot tell, "+
-		"keep it and tell its owner (the platform waits); on a Keycloak that the operator runs, while another platform may log in "+
-		"with a tagged lsn-operator here, or you cannot tell: keep it and give the operator no admin (identity.md, The step of v0.5 "+
+		"keep it and tell its owner (the platform waits); if no person or other platform may use it: on a Keycloak that the operator "+ // B-2 of round 32
+		"runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: keep it and give the operator no admin (identity.md, The step of v0.5 "+
 		"on a former Keycloak, step d); otherwise, after the strip of step d, remove it (tagging it would make the operator take it over") || // M5 of lsn-main's verdict on 55ee97a5, B1 of its verdict on 11809675
 
 		strings.Contains(why+note, "remove it or tag it") {

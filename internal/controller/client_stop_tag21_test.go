@@ -387,6 +387,11 @@ func TestTheTag21DocSentences(t *testing.T) {
 			if !strings.Contains(cmd, " -o ") {
 				continue
 			}
+			// -o name prints the name of the object only: no template, so a missing key cannot print the Secret (lsn-main's ruling 2
+			// on round 32, for the check of R3-3 that the Secret stays gone).
+			if strings.HasSuffix(strings.TrimSpace(cmd), " -o name") {
+				continue
+			}
 			n++
 			if !strings.Contains(cmd, "--allow-missing-template-keys=true") {
 				t.Errorf("a read of a Secret without --allow-missing-template-keys=true: %q", cmd)

@@ -604,4 +604,4 @@ func TestRevC26TheStepSectionIsWhole(t *testing.T) {
 
 // revc26SectionDigest is the SHA-256 of tag26Section, taken after the fold of lsn-main's verdict on 2cf66ab0 + 35f05141, once a person
 // read the section whole: any change of the section needs that reading again, and a new digest.
-const revc26SectionDigest = "46b4a454e4679066f54f229ba071789040baef387f7dca538b614d0e881ea045"
+const revc26SectionDigest = "245d85aca51c199407b41336546d97a6449e606e0a6791e65e08f62369d65ce3"

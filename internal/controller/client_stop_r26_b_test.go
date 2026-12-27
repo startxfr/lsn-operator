@@ -316,16 +316,16 @@ func (a revb26DeleteErr) DeleteClient(ctx context.Context, realm, id string) err
 // revb26StepNotes are the digests of the note of pass 1 of each error branch of the step, read whole (M7 of lsn-main's verdict on
 // 55ee97a5).
 var revb26StepNotes = map[string]string{
-	"2xx, untagged newcomer": "5e8a07a7b38c05b0fa90af4827f08a36bea8912ad421c5cab7677002d6349b1b",
-	"2xx, tagged newcomer":   "5e8a07a7b38c05b0fa90af4827f08a36bea8912ad421c5cab7677002d6349b1b",
-	"404, newcomer":          "48b224b2d3c79b7ba0e7ecf1b8e86a3326e3d1d5077a316f7e7821e192c24266",
-	"2xx, same id":           "1f4dd8a9ea93240246f1fd4aa418db564ac97e7437cfb397545326b1ed9679b7",
-	"404, same id":           "1f4dd8a9ea93240246f1fd4aa418db564ac97e7437cfb397545326b1ed9679b7",
-	"504 after the delete":   "abbc7e444be810f286c409ff150049e9a1ff70660e27f2fdd5646aac1a3b6356",
-	"no answer, no delete":   "abbc7e444be810f286c409ff150049e9a1ff70660e27f2fdd5646aac1a3b6356",
-	"403":                    "55ca4e1dbce2ff8c36512aadf08cbf6f1a561c9885b4dcee53cabd809c113ee0",
-	"2xx, check fails":       "ffe91d86a43267cda593735ec5fac68bca9da2b64d7923ae82c8b01593d7c9f6",
-	"404, check fails":       "8f4c001c980736c50ba9275f77045787726a81476a1bfdf91d2fd52e30bb45cf",
+	"2xx, untagged newcomer": "f270e594a8953bd063880bf0707e37c3982baa965b1f28792650c66b02016e22",
+	"2xx, tagged newcomer":   "f270e594a8953bd063880bf0707e37c3982baa965b1f28792650c66b02016e22",
+	"404, newcomer":          "fe3cd3705f2d0a0f0466fc2e2c1301ccebdf78667a9e665868f908844b5f3a50",
+	"2xx, same id":           "266cfb0678324b30df62a404266f1f0127542520dde1675bc5fb189a85367199",
+	"404, same id":           "266cfb0678324b30df62a404266f1f0127542520dde1675bc5fb189a85367199",
+	"504 after the delete":   "b756ceef3f5ad0aab09ea96ad1a2de492b4559bdac4bcaf79a5f14cc6e896511",
+	"no answer, no delete":   "b756ceef3f5ad0aab09ea96ad1a2de492b4559bdac4bcaf79a5f14cc6e896511",
+	"403":                    "12de9192fab71f88a35041697c1feab229827d61c9f04aedb52f20a126518ff2",
+	"2xx, check fails":       "affb622b991cdbe512fbac982aa137a60967112abb857b417564d86ecfb7da55",
+	"404, check fails":       "5074bf400987bc7d8cea278d7880d54e2b20709e7684e6b1a022314393eb7836",
 }
 
 // Q2 (every branch of removeLegacyClient and legacyStepErrNote, with a used given Secret there): the event LegacyClientStepRan exactly

@@ -119,7 +119,8 @@ func TestRevC27TheGateComesBeforeEveryAskInTheStatesThatTheMatrixLacks(t *testin
 				why := revc27Pass(t, external, mark, recorded)
 				low := strings.ToLower(strings.Join(strings.Fields(why), " "))
 				where := "external " + strconv.FormatBool(external) + ", mark " + mark + ", recorded " + strconv.FormatBool(recorded)
-				if !strings.Contains(low, "the admin of the master realm cannot log in: ") {
+				// Adapted (RA33-1 of round 32): on an external Keycloak with this target's mark, afterMark keeps the statement only.
+				if !strings.Contains(low, "the admin of the master realm cannot log in") {
 					t.Fatalf("setup, %s: not the hint of bootstrap(): %q", where, why)
 				}
 				gate := strings.Index(low, tag30Gate)

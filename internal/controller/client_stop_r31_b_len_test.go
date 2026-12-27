@@ -103,7 +103,7 @@ func revB31Pass(t *testing.T, name, ns string, w revB31World) (string, string) {
 			t.Fatal(err)
 		}
 	}
-	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(), Scheme: scheme}
+	r := &SuitePlatformReconciler{Client: r33Wrap(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()), Scheme: scheme}
 	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
 		if a, ok := cr.(keycloak.AdminPassword); ok {
 			e := w.givenErr
@@ -114,7 +114,7 @@ func revB31Pass(t *testing.T, name, ns string, w revB31World) (string, string) {
 		}
 		return revb27Admin{Admin: f, loginErr: w.clientErr}, nil
 	}
-	why, note, err := r.bootstrapOperatorClient(context.Background(), sp, target)
+	why, note, err := r.bootstrapOperatorClient(r33Ctx(context.Background()), sp, target)
 	if err != nil {
 		t.Fatal(err)
 	}

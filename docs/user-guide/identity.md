@@ -925,8 +925,9 @@ v0.5 tagged it, the next pass copies its roles and deletes it with the admins th
 operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (step d of **The step
 of `v0.5` on a former Keycloak**); on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to
 prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step
-cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its
-next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused
+cannot run without that admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script),
+take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef>
+-o name` answers NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused
 client**) only once that owner decides that the step may run there (**Shared Keycloaks**, above). If the check after that `404`
 fails, the note still says that the roles were copied, and the mark and the admins
 stay. A delete that answered and whose check failed sends the
@@ -938,8 +939,9 @@ it, the next pass copies its roles and deletes it with the admins that the opera
 while another platform may log in with it, or you cannot tell, give the operator no admin now (step d of **The step of `v0.5` on a
 former Keycloak**); on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete
 this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that
-admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step
-with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that
+admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there
+first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers
+NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that
 owner decides that the step may run there (**Shared Keycloaks**, above). A delete with no verdict (a
 `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note says
 so, and that the roles were copied; the mark and the admins stay, and no event ever
@@ -950,8 +952,9 @@ of the step), the next pass runs the step again on any `lsn-operator` that v0.5 
 a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now
 (step d); on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this
 platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that
-admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step
-with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that
+admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there
+first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers
+NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that
 owner decides that the step may run there.
 
 An initial admin that Keycloak refuses (its password was changed) is tried at the check of the client of `v0.5` and again by the
@@ -1080,9 +1083,11 @@ new database gets its new initial admin disabled too.
   of the client, which only chooses that text, is safe to remove, and may come back with a restore of the Secret. If you did not delete or disable that client, ask who did: if
   it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; an admin that the operator holds
   enables it again when Keycloak answers: take it out first (on a Keycloak that the operator runs: as in step d of **The step of
-  `v0.5` on a former Keycloak**; on an external one: delete this platform's Secret `<adminSecretRef>`, dry run first; if a
-  GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync); if it cannot be
-  taken out (an initial admin that you may not disable, step d), the next answered pass enables it again with that admin: tell
+  `v0.5` on a former Keycloak**; on an external one: delete this platform's Secret `<adminSecretRef>`, dry run first; if
+  anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first;
+  then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers
+  NotFound); if it cannot be taken out (an initial admin that you may not disable, step d), the next answered pass enables it
+  again with that admin: tell
   the owner of the revocation and that user's owner, who decides (a new password for that user stops it).
 
   First rule out a platform of the same name on this Keycloak. With a platform of the same name on this Keycloak, or when you cannot
@@ -1248,8 +1253,9 @@ new database gets its new initial admin disabled too.
   order: first revoke every admin of
   the master realm that it can use (on an external Keycloak the admin of its `adminSecretRef`: disable it, or change its password in
   Keycloak, only when no other platform or person logs in with it; while one may, or you cannot tell, never touch that admin: tell
-  the owner of that Keycloak, and delete this platform's Secret `<adminSecretRef>` instead (dry run first; if a GitOps tool or a
-  script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it); on a Keycloak that
+  the owner of that Keycloak, and delete this platform's Secret `<adminSecretRef>` instead (dry run first; if anything makes that
+  Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays
+  gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); on a Keycloak that
   it runs:
   any bootstrap-admin Secret (delete that Secret; disable or delete that admin in Keycloak only if you made it for this platform
   (**A new bootstrap**); otherwise tell its owner), and the initial admin as in step d of **The step of `v0.5` on a former
@@ -1292,8 +1298,9 @@ new database gets its new initial admin disabled too.
   On an external Keycloak, the revoked admin of `adminSecretRef` is tried at every pass once the Secret
   `<name>-keycloak-operator-client` is deleted, and on a platform still on `v0.5` whose `lsn-operator` Keycloak refuses as gone or
   disabled (the operator then looks it up with that admin): each refused login counts against the brute-force detection of Keycloak,
-  so delete the `adminSecretRef` Secret too once the stop is done (dry run first; if a GitOps tool or a script makes that Secret,
-  take it out of there first, or it comes back at its next sync, and the step with it; no tries at every pass, no credential at
+  so delete the `adminSecretRef` Secret too once the stop is done (dry run first; if anything makes that Secret again (a GitOps
+  tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone:
+  `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; no tries at every pass, no credential at
   rest). A platform still on
   `v0.5` logs in with the client `lsn-operator`, not `lsn-operator-<platform>`: read which client the Secret names (a client id,
   not a secret) with

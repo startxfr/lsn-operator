@@ -293,8 +293,9 @@ func TestRevB32TheUntaggedGateOnBothTargets(t *testing.T) {
 		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev"}}
 	// Adapted (B1 of lsn-main's verdict on 11809675): the gate ends like stepDGate, right before "remove it"; external keeps
 	// "otherwise remove it" byte for byte.
-	gate := "on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot " +
-		"tell: keep it and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after " +
+	// Adapted (B-2 of lsn-main's round-32 verdict): the managed gate opens with the person clause.
+	gate := "if no person or other platform may use it: on a Keycloak that the operator runs, while another platform may log in with " +
+		"a tagged lsn-operator here, or you cannot tell: keep it and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after " +
 		"the strip of step d, "
 	for name, tg := range map[string]bootstrapTarget{"managed": managedTarget(sp, kc),
 		"external": externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "fake-admin-ref")} {

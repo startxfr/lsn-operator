@@ -827,7 +827,7 @@ func TestADeleteWithNoVerdictAtEveryAnswer(t *testing.T) {
 // list; another lsn-operator appears after its delete: the note keeps the count.
 func TestANewcomerCountsTheRolesNotTakenOver(t *testing.T) {
 	d := revb23StepSetup(t)
-	ctx := context.Background()
+	ctx := r33Ctx(context.Background())
 	old := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID)
 	user, err := d.fake.ServiceAccountUserID(ctx, keycloak.MasterRealm, old.ID)
 	if err != nil {
@@ -854,7 +854,7 @@ func TestTheTag30DocSentences(t *testing.T) {
 	const tail = "the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the " +
 		"operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give " +
 		"the operator no admin now (step d of **The step of `v0.5` on a former Keycloak**); " +
-		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there (**Shared Keycloaks**, above)."
+		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there (**Shared Keycloaks**, above)."
 	for want, n := range map[string]int{s3: 2, tail: 2} {
 		if got := strings.Count(text, want); got != n {
 			t.Errorf("%d times, want %d: %q", got, n, want)
@@ -944,7 +944,7 @@ func TestTheTag31DocSentences(t *testing.T) {
 		// N1: the Secret of the initial admin is never written by hand.
 		"Put its new password in the Secret `<name>-keycloak-initial-admin`": 0,
 		"never write it by hand: it is the Keycloak operator's.":             1,
-		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there.": 1,
+		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there.": 1,
 		"Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through " +
 			"`secretKeyRef`, never on a command line.": 2,
 		// The gate in the paragraphs of invalid_request and of a bearer-only client.
@@ -1075,7 +1075,7 @@ func TestTheFailureNotesSayTheNextPassOnce(t *testing.T) {
 	const next = "; the next pass runs the step again on any lsn-operator that v0.5 tagged, with the admins that the operator " +
 		"holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the " +
 		"operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, " +
-		"it acts there too, within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) only once that owner decides that the step may run there"
+		"it acts there too, within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) only once that owner decides that the step may run there"
 	if legacyNextPass != next {
 		t.Errorf("legacyNextPass:\n got %q\nwant %q", legacyNextPass, next)
 	}
@@ -1126,5 +1126,5 @@ func tag30Client(scheme *runtime.Scheme, objs []client.Object, st tag30State, gi
 			return c.Delete(ctx, obj, opts...)
 		}})
 	}
-	return b.Build()
+	return r33Wrap(b.Build()) // the canary spec of round 33 masks the Secrets read and scans the writes
 }

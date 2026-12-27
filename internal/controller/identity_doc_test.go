@@ -366,9 +366,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"there: none of the steps below. Otherwise, in this order: first revoke every admin of the master realm that it can " +
 		"use (on an external Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak, " +
 		"only when no other platform or person logs in with it; while one may, or you cannot tell, never touch that admin: " +
-		"tell the owner of that Keycloak, and delete this platform's Secret `<adminSecretRef>` instead (dry run first; if a " +
-		"GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the " +
-		"step with it); on a Keycloak that it runs: any bootstrap-admin Secret (delete that Secret; disable or delete that " +
+		"tell the owner of that Keycloak, and delete this platform's Secret `<adminSecretRef>` instead (dry run first; if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); on a Keycloak that it runs: any bootstrap-admin Secret (delete that Secret; disable or delete that " +
 		"admin in Keycloak only if you made it for this platform (**A new bootstrap**); otherwise tell its owner), and the " +
 		"initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it " +
 		"only if it carries `is_temporary_admin` and is named `temp-admin`; otherwise never disable it: tell that user's " +
@@ -418,8 +416,7 @@ func TestARefusedClientHoldsTheWholeRuleOfItsKeep(t *testing.T) {
 	const keep = "If you did not delete or disable that client, ask who did: if it may be a revocation, or you cannot tell, keep it as " +
 		"it is, tell the owner and stop there; an admin that the operator holds enables it again when Keycloak answers: take it out " +
 		"first (on a Keycloak that the operator runs: as in step d of **The step of `v0.5` on a former Keycloak**; on an external " +
-		"one: delete this platform's Secret `<adminSecretRef>`, dry run first; if a GitOps tool or a script makes that Secret, take " +
-		"it out of there first, or it comes back at its next sync); if it cannot be taken out (an initial admin that you may not " +
+		"one: delete this platform's Secret `<adminSecretRef>`, dry run first; if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); if it cannot be taken out (an initial admin that you may not " +
 		"disable, step d), the next answered pass enables it again with that admin: tell the owner of the revocation and that " +
 		"user's owner, who decides (a new password for that user stops it)."
 	section := between(t, strings.Join(strings.Fields(identityDoc(t)), " "), "- **A refused client.**",
