@@ -82,6 +82,9 @@ type tag30State struct {
 	createRealm  bool // the client of the operator holds create-realm in master (a used given admin can go)
 	initialUser  bool // the master realm holds the user fake-admin (the retire of the initial admin finds it)
 	givenChanged bool // the given Secret changes during the pass: its delete gets a conflict (finishGiven)
+	// A tagged lsn-operator of v0.5 in the master realm, with the roles of a realm of another platform: the step of v0.5 runs and the
+	// SuitePlatform reconciler records its event (C34-4 of lsn-security's R11 on 6270e979: the event sink of the canary net).
+	legacyThere bool
 }
 
 var tag30States = map[string]tag30State{
@@ -124,7 +127,9 @@ var tag30States = map[string]tag30State{
 	"a retire login with no answer": {admins: true, initialUser: true,
 		adminErr: keycloak.TransportError("log in", context.DeadlineExceeded)},
 	// The record gate (M3 of lsn-main's verdict on 6270e979): a client recorded as refused, an admin that works, nothing written.
-	"the record gate":                 {clientErr: invalidClient(), admins: true},
+	"the record gate": {clientErr: invalidClient(), admins: true},
+	// The step of v0.5 runs (the check of D3 on a Keycloak that the operator runs, the mark of this target on an external one).
+	"a step that runs":                {admins: true, initialUser: true, legacyThere: true},
 	"the record gate, refused before": {clientErr: invalidClient(), admins: true, refused: true},
 }
 
@@ -208,7 +213,7 @@ func tag30PassAll(t *testing.T, external bool, mark string, st tag30State) (stri
 	}
 	tag30Extras(f, st, clientID)
 	rec := events.NewFakeRecorder(64)
-	r := &SuitePlatformReconciler{Client: tag30Client(scheme, objs, st, target.givenSecret), Scheme: scheme, Recorder: rec}
+	r := &SuitePlatformReconciler{Client: tag30Client(scheme, objs, st, target.givenSecret), Scheme: scheme, Recorder: r33Rec(rec)}
 	always := func() bool { return true }
 	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
 		var a keycloak.Admin = f
@@ -232,7 +237,8 @@ func tag30PassAll(t *testing.T, external bool, mark string, st tag30State) (stri
 		}
 		return a, nil
 	}
-	why, note, err := r.bootstrapOperatorClient(context.Background(), sp, target)
+	// The context of the canary spec, whose logger records (C34-6 of lsn-security's R11 on 6270e979: this harness logged nowhere).
+	why, note, err := r.bootstrapOperatorClient(r33Ctx(context.Background()), sp, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1116,12 +1122,20 @@ func tag30Extras(f *keycloak.Fake, st tag30State, clientID string) {
 	if st.initialUser {
 		f.AddUser(keycloak.MasterRealm, "fake-admin")
 	}
+	if st.legacyThere {
+		if _, err := f.CreateClient(context.Background(), keycloak.MasterRealm, keycloak.OIDCClient{ClientID: identity.LegacyOperatorClientID,
+			Enabled: true, Secret: "fake-legacy", ServiceAccountsEnabled: true,
+			Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}); err == nil {
+			grantRoles(f, identity.LegacyOperatorClientID, "fake-other-platform-realm")
+		}
+	}
 }
 
 // tag30Client is the client of the reconciler of a state: with givenChanged, the delete of the given Secret gets a conflict, as when
 // that Secret changed during the pass (finishGiven).
 func tag30Client(scheme *runtime.Scheme, objs []client.Object, st tag30State, given string) client.Client {
-	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...)
+	// The status subresource of a SuitePlatform: the canary spec writes it through the net (M6 of lsn-main's verdict on 6270e979).
+	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&lasuitev1alpha1.SuitePlatform{})
 	if st.givenChanged && given != "" {
 		b = b.WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object,
 			opts ...client.DeleteOption) error {

@@ -1058,7 +1058,7 @@ func TestARedirectOrAnUpgradeKeepsTheURLOutOfTheConditions(t *testing.T) {
 			}
 			_, err = admin.GetRealm(context.Background(), "acme")
 			s, _ := kindsSuite()
-			_, _ = (&SuiteReconciler{}).realmProblem(s, "cannot read realm acme", err)
+			_, _ = (&SuiteReconciler{}).realmProblem(context.Background(), s, "cannot read realm acme", err)
 			c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 			host := strings.TrimPrefix(srv.URL, "https://")
 			for _, text := range []string{c.Message, keycloakText(context.Background(), err)} {
@@ -1440,7 +1440,7 @@ func TestAKubernetesTransportErrorKeepsItsURLOut(t *testing.T) {
 	s, _ := kindsSuite()
 	kube := fmt.Errorf("create the client Secret: %w", &url.Error{Op: "Post", URL: "https://api.example.org/api",
 		Err: errors.New("dial tcp 192.0.2.10:443: i/o timeout")})
-	_, err := (&SuiteReconciler{}).realmProblem(s, "cannot write the clients of realm acme", kube)
+	_, err := (&SuiteReconciler{}).realmProblem(context.Background(), s, "cannot write the clients of realm acme", kube)
 	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	if err == nil || c == nil || strings.Contains(c.Message, "example.org") || strings.Contains(c.Message, "192.0.2.10") ||
 		strings.Contains(c.Message, "Keycloak did not answer") || !strings.Contains(c.Message, "Kubernetes API did not answer") {

@@ -4580,7 +4580,7 @@ func TestTheIdentityTextsKeepTheAnswersOut(t *testing.T) {
 	s, sp := kindsSuite()
 	sp.UID = "p1"
 	r := &SuiteReconciler{}
-	_, _ = r.realmProblem(s, "cannot read realm a", keycloak.TransportError("read realm a", &url.Error{Op: "Get",
+	_, _ = r.realmProblem(context.Background(), s, "cannot read realm a", keycloak.TransportError("read realm a", &url.Error{Op: "Get",
 		URL: "https://kc.example.org/admin/realms/a", Err: errors.New("dial tcp 192.0.2.10:443: connect: connection refused")}))
 	m := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady).Message
 	if strings.Contains(m, "example.org") || strings.Contains(m, "192.0.2.10") || !strings.Contains(m, "did not answer") {
@@ -4595,7 +4595,7 @@ func TestTheIdentityTextsKeepTheAnswersOut(t *testing.T) {
 			`"https://w.operator-ns.svc:443/validate": dial tcp 192.0.2.10:443: connect: connection refused`)),
 		"a conflict": apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, "x", errors.New("the object has been modified")),
 	} {
-		_, err := r.realmProblem(s, "cannot apply the Secret", kube)
+		_, err := r.realmProblem(context.Background(), s, "cannot apply the Secret", kube)
 		m := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady).Message
 		if err == nil || strings.Contains(m, "Keycloak did not answer") || strings.Contains(m, "operator-sa") ||
 			strings.Contains(m, "192.0.2.10") || strings.Contains(m, "example.org") || strings.Contains(m, "modified") ||

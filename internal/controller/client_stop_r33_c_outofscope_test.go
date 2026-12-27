@@ -23,13 +23,23 @@ import (
 // revc33ReachDirs are the out-of-scope packages whose texts reach IdentityReady of the platform (and so the copy of a Suite):
 // internal/platform through KeycloakMissing (suiteplatform_controller.go, ProviderMissing) and databaseProviderMissing
 // (suiteplatform_identity.go, ProviderMissing); internal/infra through ClusterReady (suiteplatform_identity.go, DatabaseUnavailable).
-var revc33ReachDirs = []string{filepath.Join("..", "platform"), filepath.Join("..", "infra")}
+var revc33ReachDirs = []string{filepath.Join("..", "platform"), filepath.Join("..", "infra"), filepath.Join("..", "access")}
 
-// revc33ReachDigests: one digest per package, of every M8 digest of its non-test files (sorted keys), taken on 46671af9.
-var revc33ReachDigests = map[string]string{
-	"platform": "458d9c36641e48c1073a95aa7bf4287cabd4360ab8eb1a1a44f7aab56f019f13",
-	"infra":    "e963df2630aeeaa1646f758d5885f28ab27a88d9c19796a6c7c77609c0793bc6",
-}
+// revc33ReachDigests: one digest per package, of every M8 digest of its non-test files (sorted keys), taken on 46671af9. Each entry
+// is {digest, package}, the digest first as in the M8 table: a package name such as "access" before a digest reads as a key to
+// gitleaks.
+var revc33ReachDigests = func() map[string]string {
+	out := map[string]string{}
+	for _, e := range [][2]string{
+		{"458d9c36641e48c1073a95aa7bf4287cabd4360ab8eb1a1a44f7aab56f019f13", "platform"},
+		{"e963df2630aeeaa1646f758d5885f28ab27a88d9c19796a6c7c77609c0793bc6", "infra"},
+		// Added (C34-7 of lsn-security's R11 on 6270e979), taken on the M3 fold once its refusals were read whole.
+		{"3d25618e71d6f78578ed5bc5486acbf0e6bc70f2f20b7f1695a3c4dfae119761", "access"},
+	} {
+		out[e[1]] = e[0]
+	}
+	return out
+}()
 
 // revc33PackageDigest is one digest of every M8 digest of the non-test files of dir.
 func revc33PackageDigest(t *testing.T, dir string) (string, int) {

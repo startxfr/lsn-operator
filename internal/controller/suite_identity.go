@@ -220,7 +220,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, unownedRealmMessage(s, sp, name, got, err))
 		return identityRecheck, nil
 	case err != nil:
-		return r.realmProblem(s, "cannot read realm "+name, err)
+		return r.realmProblem(ctx, s, "cannot read realm "+name, err)
 	default:
 		if why, err := r.realmOwnedBy(ctx, s, sp, name, got.Owner()); err != nil || why != "" {
 			if why != "" {
@@ -234,7 +234,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 				"settings", strings.Join(drift, ", "))
 			want.Attributes = mergedAttributes(got.Attributes, want.Attributes)
 			if err := admin.UpdateRealm(ctx, want); err != nil {
-				return r.realmProblem(s, "cannot update realm "+name, err)
+				return r.realmProblem(ctx, s, "cannot update realm "+name, err)
 			}
 		}
 	}
@@ -252,7 +252,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	if deep {
 		why, err := syncRealmContent(ctx, admin, name)
 		if err != nil {
-			return r.realmProblem(s, "cannot reconcile the content of realm "+name, err)
+			return r.realmProblem(ctx, s, "cannot reconcile the content of realm "+name, err)
 		}
 		drift = why
 	}
@@ -270,7 +270,7 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 		if errors.Is(err, keycloak.ErrConflict) {
 			r.lookOnlyUnlessOurs(ctx, admin, s, want.Name)
 		}
-		retry, err := r.realmProblem(s, "cannot create realm "+want.Name, err)
+		retry, err := r.realmProblem(ctx, s, "cannot create realm "+want.Name, err)
 		return false, retry, err
 	}
 	// The answer to the create is no proof: the realm is read again, and the profile, the flows and the clients go only into a
@@ -278,7 +278,7 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 	got, err := admin.GetRealm(ctx, want.Name)
 	switch {
 	case err != nil:
-		retry, err := r.realmProblem(s, "cannot read realm "+want.Name+" again after its create", err)
+		retry, err := r.realmProblem(ctx, s, "cannot read realm "+want.Name+" again after its create", err)
 		return false, retry, err
 	case got.Owner() != identity.Owner(s):
 		r.lookOnlyUnlessOurs(ctx, admin, s, want.Name)
@@ -366,7 +366,7 @@ func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.A
 	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca, wait == "" && !hold)
 	switch {
 	case err != nil:
-		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
+		return r.realmProblem(ctx, s, "cannot reconcile the clients of realm "+name, err)
 	case why != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
 		return identityRecheck, nil
@@ -983,7 +983,7 @@ func (r *SuiteReconciler) realmClaimants(ctx context.Context, s *lasuitev1alpha1
 // rather than at once: a Keycloak error is not a reconcile error.
 // A Secret planted under the name of a client Secret is not a problem of the Admin API: it goes up, and the Suite reports it
 // as SecretNotControlled.
-func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, err error) (time.Duration, error) {
+func (r *SuiteReconciler) realmProblem(ctx context.Context, s *lasuitev1alpha1.Suite, what string, err error) (time.Duration, error) {
 	var notControlled *secretNotControlledError
 	if errors.As(err, &notControlled) {
 		return 0, err
@@ -992,7 +992,9 @@ func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, er
 		// A transport error carries the URL of the Admin API, or of the API server, and the address that it dials, which the teams
 		// that read this condition need not see (S10 of lsn-main's and S1 of lsn-security's reviews of 2cfb85af, S4 of
 		// lsn-security's R11 on ef05e0d1). An error of the Kubernetes API ends the pass, with its backoff.
-		logf.Log.WithName("identity").Error(err, what, "suite", identity.Owner(s))
+		// The logger of the pass, never the global one (M5 of lsn-main's verdict on 6270e979: the canary net records the logger of the
+		// context).
+		logf.FromContext(ctx).WithName("identity").Error(err, what, "suite", identity.Owner(s))
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": "+text)
 		if kube {
 			return 0, err

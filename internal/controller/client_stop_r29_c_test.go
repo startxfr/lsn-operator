@@ -102,6 +102,8 @@ func TestRevC29EachStateReachesItsBranch(t *testing.T) {
 		// Added (the record gate, M3 of lsn-main's verdict on 6270e979).
 		"the record gate":                 {why: []string{"is refused as gone or disabled, or half made", revc29Fold(refusedGateWhy)}},
 		"the record gate, refused before": {why: []string{"stays refused as gone or disabled, or half made", revc29Fold(refusedGateWhy)}},
+		// Added (C34-4 of lsn-security's R11 on 6270e979).
+		"a step that runs": {emptyWhy: true, note: []string{"then deleted that client, in this pass"}},
 	}
 	if len(wants) != len(tag30States) {
 		t.Fatalf("setup: %d states, %d wanted", len(tag30States), len(wants))
@@ -255,7 +257,7 @@ func revc29Reconcile(t *testing.T, external bool, mark string, st tag30State) st
 	}
 	tag30Extras(f, st, clientID)
 	r := &SuitePlatformReconciler{Client: tag30Client(scheme, objs, st, target.givenSecret), Scheme: scheme,
-		Recorder: events.NewFakeRecorder(64)}
+		Recorder: r33Rec(events.NewFakeRecorder(64))}
 	always := func() bool { return true }
 	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
 		var a keycloak.Admin = f
@@ -289,11 +291,29 @@ func revc29Reconcile(t *testing.T, external bool, mark string, st tag30State) st
 	if err != nil {
 		t.Fatal(err)
 	}
+	r33WriteStatus(ctx, t, r, sp)
 	c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	if c == nil {
 		t.Fatalf("setup: no IdentityReady")
 	}
 	return c.Message
+}
+
+// r33WriteStatus writes the status that a pass computed, as production writes it (updateStatus), through the net while the canary spec
+// runs (M6 of lsn-main's verdict on 6270e979).
+func r33WriteStatus(ctx context.Context, t *testing.T, r *SuitePlatformReconciler, sp *lasuitev1alpha1.SuitePlatform) {
+	t.Helper()
+	if r33CanaryRun == nil {
+		return
+	}
+	cur := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(sp), cur); err != nil {
+		t.Fatal(err)
+	}
+	sp.ResourceVersion = cur.ResourceVersion
+	if err := r.updateStatus(ctx, sp, &lasuitev1alpha1.SuitePlatformStatus{}, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestRevC29TheReconcilerAddsNothingToTheReason (Q3): the matrix of the commit reads the why and the note that bootstrapOperatorClient

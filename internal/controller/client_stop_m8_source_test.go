@@ -37,7 +37,9 @@ var m8OutOfScope = map[string]string{
 	"api/v1alpha1": "the API types: condition types, reasons, label and annotation names and field docs; no message text, the " +
 		"controllers write every message",
 	"internal/access": "the enrolment checks: its refusal messages reach the Degraded condition of a Suite or a platform (namespace, " +
-		"domain, host); no Keycloak, admin, client or Secret procedure",
+		"domain, host) and IdentityReady of a platform (the namespace of a CloudNativePG cluster that it references, " +
+		"suiteplatform_cnpgref.go); no Keycloak, admin, client or Secret procedure; its texts are digested by revc33ReachDigests " +
+		"(C34-7 of lsn-security's R11 on 6270e979)",
 	"internal/apply":            "server-side apply of rendered objects: errors only, wrapped by the controllers",
 	"internal/apps/connection":  "the connection Secrets of the apps: keys and data, no message",
 	"internal/apps/docs":        "the values of the Docs chart: no message",

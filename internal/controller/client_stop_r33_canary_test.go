@@ -12,13 +12,19 @@ package controller
 // secret (username, clientId). No canary may then appear in a condition, a note, an event, the log of the operator (every line and
 // key/value), the error of a pass, an annotation, a label or any field of an object that is not a Secret (applies and status writes
 // included), or the data of a Secret other than the ones that the operator is meant to fill (r33CanaryAllowed). Fake data only.
+// Widened by M4 to M8 of lsn-main's verdict on 6270e979: each canary is looked for in its base64 forms (std and raw URL, 3 alignments)
+// and its decimal bytes too, an apply or an unstructured object of kind Secret goes through the Secret branch, the log records every
+// level, the status of a SuitePlatform is written through the net, every part of an event is scanned, and an empty value stays empty.
 
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,11 +49,19 @@ import (
 // ASecret reads only these two).
 var r33CanaryPlain = map[string]bool{"username": true, keyClientID: true}
 
-// r33CanaryAllowed names, per source Secret, the Secrets that the operator is meant to fill with its values (namespace/name; "*" for
-// any name of that namespace). The source Secret itself is always allowed (a write of the same Secret).
+// r33CanaryAllowed names, per key of a source Secret (namespace/name/key), the keys of the Secrets that the operator is meant to fill
+// with its value (namespace/name/key), with no wildcard (R2's SHOULD on round 33: the allow-list per canary key and destination). The
+// source Secret itself is always allowed (a write of the same Secret).
 var r33CanaryAllowed = map[string][]string{
-	// The external components of the P1b world: the connection Secrets of the Suite, in its own namespace (the control, its own label).
-	p1bTaken + "/fake-owner-creds": {"fake-team/*"},
+	// The external components of the P1b world: their password goes to the two database connection Secrets of the Suite and into the
+	// URL of its two caches (a connection URL holds its password), nothing else.
+	p1bTaken + "/fake-owner-creds/password": {"fake-team/fake-suite-docs-database/password",
+		"fake-team/fake-suite-docs-collaboration-database/password", "fake-team/fake-suite-docs-cache/url",
+		"fake-team/fake-suite-docs-durable-cache/url"},
+	// The full platform world (M7 of lsn-main's verdict on 6270e979): the role password of a CloudNativePG cluster of reference goes to
+	// the credentials Secret of Keycloak in the platform namespace, and the CA of the managed database to its trust Secret.
+	"fake-db-ns/dev-keycloak-db-role/password": {"lasuite-dev/dev-keycloak-db-credentials/password"},
+	"lasuite-dev/dev-keycloak-db-ca/ca.crt":    {"lasuite-dev/dev-keycloak-db-trust/ca.crt"},
 }
 
 // r33Canary is one run of the canary spec.
@@ -55,9 +69,31 @@ type r33Canary struct {
 	mu     sync.Mutex
 	byOrig map[string]string // namespace/name/key/value -> canary
 	source map[string]string // canary -> namespace/name
+	key    map[string]string // canary -> the key of its source Secret
 	n      int
 	leaks  []string
 	logs   bytes.Buffer
+	forms  map[string][]string // canary -> the forms in which it is looked for (r33Forms)
+	// The wiring counters (C34-6 of lsn-security's R11 on 6270e979): Secrets masked on a read, objects written, status writes, events.
+	reads, writes, statuses, events int
+}
+
+// r33Forms are the forms of a canary that a write or a log may hold (M4 of lsn-main's verdict on 6270e979): the canary itself, its
+// standard and raw URL base64 at each of the 3 alignments of a longer stream (as revc20B64), and its bytes in decimal, space and comma
+// separated (a []byte printed with %v, a JSON list of numbers).
+func r33Forms(canary string) []string {
+	out := []string{canary}
+	for k := 0; k < 3; k++ {
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
+			e := enc.EncodeToString([]byte(canary[k:]))
+			out = append(out, e[:len(e)-4])
+		}
+	}
+	dec := make([]string, 0, len(canary))
+	for _, b := range []byte(canary) {
+		dec = append(dec, strconv.Itoa(int(b)))
+	}
+	return append(out, strings.Join(dec, " "), strings.Join(dec, ","))
 }
 
 // r33CanaryRun is set by the canary spec only; every harness that reads it does nothing while it is nil.
@@ -67,8 +103,10 @@ var r33CanaryRun *r33Canary
 func (c *r33Canary) mask(s *corev1.Secret) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.reads++
 	for k, v := range s.Data {
-		if r33CanaryPlain[k] || bytes.HasPrefix(v, []byte("fake-canary-")) {
+		// An empty value stays empty: a "key is missing" branch must be taken while the net runs too (C34-5).
+		if r33CanaryPlain[k] || len(v) == 0 || bytes.HasPrefix(v, []byte("fake-canary-")) {
 			continue
 		}
 		key := s.Namespace + "/" + s.Name + "/" + k + "/" + string(v)
@@ -78,46 +116,74 @@ func (c *r33Canary) mask(s *corev1.Secret) {
 			canary = fmt.Sprintf("fake-canary-%s-%s-%d", s.Name, k, c.n)
 			c.byOrig[key] = canary
 			c.source[canary] = s.Namespace + "/" + s.Name
+			c.key[canary] = k
+			c.forms[canary] = r33Forms(canary)
 		}
 		s.Data[k] = []byte(canary)
 	}
 }
 
-// scan records a leak for each canary in text, unless allowed says that its source may be there.
-func (c *r33Canary) scan(where, text string, allowed func(source string) bool) {
+// scan records a leak for each canary in text, unless allowed says that this canary may be there.
+func (c *r33Canary) scan(where, text string, allowed func(canary string) bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for canary, source := range c.source {
-		if strings.Contains(text, canary) && (allowed == nil || !allowed(source)) {
-			c.leaks = append(c.leaks, fmt.Sprintf("%s holds %s (from %s)", where, canary, source))
+		for _, form := range c.forms[canary] {
+			if strings.Contains(text, form) && (allowed == nil || !allowed(canary)) {
+				c.leaks = append(c.leaks, fmt.Sprintf("%s holds %s (from %s)", where, canary, source))
+				break
+			}
 		}
 	}
 }
 
-// secretAllowed says whether a Secret namespace/name may hold the values of source.
-func r33SecretAllowed(source, namespace, name string) bool {
-	if source == namespace+"/"+name {
+// allowedIn says whether the key namespace/name/key of a Secret may hold canary: its own Secret, or a destination of r33CanaryAllowed.
+// It runs under the lock of scan.
+func (c *r33Canary) allowedIn(canary, namespace, name, key string) bool {
+	if c.source[canary] == namespace+"/"+name {
 		return true
 	}
-	for _, dest := range r33CanaryAllowed[source] {
-		if dest == namespace+"/"+name || dest == namespace+"/*" {
+	for _, dest := range r33CanaryAllowed[c.source[canary]+"/"+c.key[canary]] {
+		if dest == namespace+"/"+name+"/"+key {
 			return true
 		}
 	}
 	return false
 }
 
-// write checks an object that a reconciler writes.
+// write checks an object that a reconciler writes. An apply or an unstructured object of kind Secret goes through the Secret branch, its
+// data decoded (M4 of lsn-main's verdict on 6270e979): the Suite writes its Secrets by a server-side apply of their unstructured form.
 func (c *r33Canary) write(verb string, obj any) {
+	c.mu.Lock()
+	if !strings.Contains(verb, "(unstructured)") {
+		c.writes++
+		if strings.HasSuffix(verb, "/status") {
+			c.statuses++
+		}
+	}
+	c.mu.Unlock()
+	if _, typed := obj.(*corev1.Secret); !typed {
+		if raw, err := json.Marshal(obj); err == nil {
+			var head struct {
+				APIVersion string `json:"apiVersion"`
+				Kind       string `json:"kind"`
+			}
+			s := &corev1.Secret{}
+			if json.Unmarshal(raw, &head) == nil && head.Kind == "Secret" && head.APIVersion == "v1" && json.Unmarshal(raw, s) == nil {
+				c.write(verb+" (unstructured)", s)
+				return
+			}
+		}
+	}
 	if s, ok := obj.(*corev1.Secret); ok {
 		where := verb + " Secret " + s.Namespace + "/" + s.Name
 		meta, _ := json.Marshal(s.ObjectMeta)
 		c.scan(where+" metadata", string(meta), nil)
 		for k, v := range s.Data {
-			c.scan(where+" data "+k, string(v), func(src string) bool { return r33SecretAllowed(src, s.Namespace, s.Name) })
+			c.scan(where+" data "+k, string(v), func(canary string) bool { return c.allowedIn(canary, s.Namespace, s.Name, k) })
 		}
 		for k, v := range s.StringData {
-			c.scan(where+" stringData "+k, v, func(src string) bool { return r33SecretAllowed(src, s.Namespace, s.Name) })
+			c.scan(where+" stringData "+k, v, func(canary string) bool { return c.allowedIn(canary, s.Namespace, s.Name, k) })
 		}
 		return
 	}
@@ -196,7 +262,50 @@ func r33Ctx(ctx context.Context) context.Context {
 	if c == nil {
 		return ctx
 	}
-	return logf.IntoContext(ctx, zap.New(zap.WriteTo(&r33LockedWriter{c: c}), zap.UseDevMode(true)))
+	// Every level (M5 of lsn-main's verdict on 6270e979): production binds --zap-log-level, which a person may raise; 127 is the
+	// lowest that zap takes. Set through the flag, as cmd/main.go does, with no import of zapcore.
+	opts := zap.Options{Development: true}
+	fs := flag.NewFlagSet("r33-canary", flag.ContinueOnError)
+	opts.BindFlags(fs)
+	if err := fs.Parse([]string{"--zap-log-level=127"}); err != nil {
+		panic(err)
+	}
+	return logf.IntoContext(ctx, zap.New(zap.UseFlagOptions(&opts), zap.WriteTo(&r33LockedWriter{c: c})))
+}
+
+// r33Rec wraps the event recorder of a harness while the canary spec runs: the objects that an event names, its type, reason, action
+// and note are scanned (M8 of lsn-main's verdict on 6270e979: the fake recorder keeps the type, the reason and the note only), then the
+// event goes to rec.
+func r33Rec(rec events.EventRecorder) events.EventRecorder {
+	c := r33CanaryRun
+	if c == nil {
+		return rec
+	}
+	return r33Recorder{c: c, next: rec}
+}
+
+// r33Recorder is r33Rec's recorder.
+type r33Recorder struct {
+	c    *r33Canary
+	next events.EventRecorder
+}
+
+func (r r33Recorder) Eventf(regarding, related runtime.Object, eventtype, reason, action, note string, args ...any) {
+	r.c.mu.Lock()
+	r.c.events++
+	r.c.mu.Unlock()
+	for i, o := range []runtime.Object{regarding, related} {
+		if o == nil {
+			continue
+		}
+		if raw, err := json.Marshal(o); err == nil {
+			r.c.scan(fmt.Sprintf("event object %d", i), string(raw), nil)
+		}
+	}
+	r.c.scan("event", strings.Join([]string{eventtype, reason, action, fmt.Sprintf(note, args...)}, " | "), nil)
+	if r.next != nil {
+		r.next.Eventf(regarding, related, eventtype, reason, action, note, args...)
+	}
 }
 
 // r33LockedWriter writes into the log buffer of a run under its lock.
@@ -211,7 +320,7 @@ func (w *r33LockedWriter) Write(p []byte) (int, error) {
 // r33Start starts a canary run for the test, and ends it with the test.
 func r33Start(t *testing.T) *r33Canary {
 	t.Helper()
-	c := &r33Canary{byOrig: map[string]string{}, source: map[string]string{}}
+	c := &r33Canary{byOrig: map[string]string{}, source: map[string]string{}, key: map[string]string{}, forms: map[string][]string{}}
 	r33CanaryRun = c
 	t.Cleanup(func() { r33CanaryRun = nil })
 	return c
@@ -305,7 +414,7 @@ func TestR33NoCanaryLeavesTheReconcilers(t *testing.T) {
 			w := newP1bWorld(t, pc, deleting)
 			rec := events.NewFakeRecorder(64)
 			var sent []string
-			r := w.suiteReconciler(&sent, rec)
+			r := w.suiteReconciler(&sent, r33Rec(rec))
 			_, err := r.Reconcile(r33Ctx(context.Background()), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.suite)})
 			where := fmt.Sprintf("P1b %s, deleting %v", pc.name, deleting)
 			if err != nil {
