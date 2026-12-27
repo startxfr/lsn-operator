@@ -108,8 +108,9 @@ func platformNamespaceStopKind(ctx context.Context, reader client.Reader, sp *la
 	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionDegraded); c != nil &&
 		c.Reason == lasuitev1alpha1.ReasonNamespaceConflict {
 		return nsOtherLabel, lasuitev1alpha1.ReasonNamespaceConflict, "SuitePlatform " + sp.Name + " reports a NamespaceConflict " +
-			"on namespace " + sp.Spec.Namespace + ": the operator reads and writes nothing there for this Suite until the platform " +
-			"is Available again"
+			"on namespace " + sp.Spec.Namespace + ": the operator reads and writes nothing there for this Suite; the cluster admin " +
+			"decides: delete SuitePlatform " + sp.Name + " to end it (upgrade guide); never label " + sp.Spec.Namespace + " for " +
+			sp.Name
 	}
 	kind, reason, why := platformNamespaceCheck(ctx, reader, sp.Spec.Namespace, sp.Name, roleSuite)
 	if c := platformDegraded(sp); c != nil && kind == nsNoLabel {

@@ -426,6 +426,13 @@ func (r *SuiteReconciler) deleteOpenSearchAccess(ctx context.Context, s *lasuite
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
 		return client.IgnoreNotFound(err)
 	}
+	return r.deleteOpenSearchAccessOf(ctx, s, sp)
+}
+
+// deleteOpenSearchAccessOf is deleteOpenSearchAccess on sp, the SuitePlatform that the caller read and checked (A1' of lsn-main's
+// round-3 verdict).
+func (r *SuiteReconciler) deleteOpenSearchAccessOf(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform) error {
 	ns := sp.Spec.Namespace
 	objs := infra.OpenSearchAccess(ns, infra.OpenSearchClusterName(sp.Name), s.Namespace, s.Name, nil)
 	secret := &unstructured.Unstructured{}

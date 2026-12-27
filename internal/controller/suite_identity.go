@@ -94,6 +94,11 @@ func (r *SuiteReconciler) freshTransport(ctx context.Context, sp *lasuitev1alpha
 		// HTTP URL. The pass fails, and asks again.
 		return fmt.Errorf("read SuitePlatform %s again: %w", sp.Name, err)
 	}
+	if fresh.UID != sp.UID {
+		// Another object of that name (the platform deleted and made again): its status says nothing of the platform that the pass
+		// checked. The pass fails, and starts again from a new read (A3' of lsn-main's round-3 verdict).
+		return fmt.Errorf("read SuitePlatform %s again: another object of that name (UID %s, not %s)", sp.Name, fresh.UID, sp.UID)
+	}
 	fresh.Status.DeepCopyInto(&sp.Status)
 	return nil
 }

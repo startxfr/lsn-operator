@@ -301,8 +301,13 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 	// that is being deleted was no conflict before).
 	owner, labelled := ns.Labels[lasuitev1alpha1.LabelPlatform]
 	if labelled && owner != sp.Name {
-		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
-			fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner))
+		msg := fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner)
+		if owner == "" {
+			// An empty value names no platform (A3' of lsn-main's round-3 verdict): say so, as the Suites do.
+			msg = fmt.Sprintf("namespace %s carries the label %s with an empty value, not the name of this platform", name,
+				lasuitev1alpha1.LabelPlatform)
+		}
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict, msg)
 		// The pass ends here: the namespace is another platform's, so no identity, egress or provider work may read or write in it
 		// (P1 of lsn-security, pre-existing since v0.2). What an earlier pass said about the identity, its transport and its
 		// backups goes too, so that no Suite reads this platform as ready (A-F4 of the v0.11.4 review).

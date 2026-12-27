@@ -74,6 +74,13 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
 		return client.IgnoreNotFound(err)
 	}
+	return r.cleanUpIdentityOf(ctx, s, sp, goingSince)
+}
+
+// cleanUpIdentityOf is cleanUpIdentity on sp, the SuitePlatform that the caller read and checked (A1' of lsn-main's round-3 verdict):
+// the delete of a Suite reads its platform once.
+func (r *SuiteReconciler) cleanUpIdentityOf(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	goingSince *time.Time) error {
 	// The record is read live: a cache that has not seen the write of persistRecord yet would miss verified, and a realm shown as
 	// the Suite's would be a look again (S2 of lsn-main's review of 11fc4df1).
 	live, err := r.liveSuite(ctx, s)
@@ -697,6 +704,17 @@ func (r *SuiteReconciler) liveSuite(ctx context.Context, s *lasuitev1alpha1.Suit
 // record that still hold its clients: the operator does nothing on the platform side then, and the cluster admin cleans up by hand
 // (R11 of lsn-security, M4). A Suite with no record, or a platform that is gone, records nothing.
 func (r *SuiteReconciler) residualsWhenNotEnrolled(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return r.residualsWhenNotEnrolledOf(ctx, s, sp)
+}
+
+// residualsWhenNotEnrolledOf is residualsWhenNotEnrolled on sp, the SuitePlatform that the caller read and checked (A1' of lsn-main's
+// round-3 verdict).
+func (r *SuiteReconciler) residualsWhenNotEnrolledOf(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform) error {
 	// Live, as cleanUpIdentity: a cache that missed the record, or its verified flag, would release the Suite with no entry
 	// (lsn-main's review of 72625407).
 	live, err := r.liveSuite(ctx, s)
@@ -706,10 +724,6 @@ func (r *SuiteReconciler) residualsWhenNotEnrolled(ctx context.Context, s *lasui
 	rec := live.Status.ManagedIdentity
 	if rec == nil {
 		return nil
-	}
-	sp := &lasuitev1alpha1.SuitePlatform{}
-	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
-		return client.IgnoreNotFound(err)
 	}
 	work := identityWork(s, rec)
 	realms := make([]string, 0, len(work))

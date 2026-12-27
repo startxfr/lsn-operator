@@ -232,8 +232,10 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // platformSideOfDelete decides the platform side of the delete of a Suite from the live label of the namespace of its platform (P1b,
-// design (b') of lsn-main's round-2 verdict, with lsn-security's conditions). platformSide is true only under the platform's own
-// label; hold keeps the finalizer and retries. No message ever names a relabel as the way out.
+// design (b') of lsn-main's round-2 verdict, with lsn-security's conditions). platformSide is the SuitePlatform that it read and
+// checked, only under the platform's own label, else nil: every platform-side step of the delete runs on that object and reads the
+// platform by name no more (A1' of lsn-main's round-3 verdict). hold keeps the finalizer and retries. No message ever names a relabel
+// as the way out.
 //   - the platform is gone: no platform side, and nothing read again later (A1);
 //   - the namespace is not found: release with no platform-side cleanup, and a Warning that names what is left;
 //   - another platform's label (or an empty value), or NamespaceConflict on the platform: release with the cleanup of the Suite's own
@@ -241,39 +243,44 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 //   - no label yet: hold while the platform lives and is not being deleted (its next pass labels it); else release as for not found;
 //   - a read that is forbidden or fails: hold and retry.
 func (r *SuiteReconciler) platformSideOfDelete(ctx context.Context, s *lasuitev1alpha1.Suite,
-	before *lasuitev1alpha1.SuiteStatus) (platformSide, hold bool, err error) {
+	before *lasuitev1alpha1.SuiteStatus) (platformSide *lasuitev1alpha1.SuitePlatform, hold bool, err error) {
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	switch err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); {
 	case apierrors.IsNotFound(err):
-		return false, false, nil
+		return nil, false, nil
 	case err != nil:
-		return false, true, err
+		return nil, true, err
 	}
 	kind, reason, why := platformNamespaceStopKind(ctx, r.reader(), sp)
 	leftNoNamespace := "the realm and the clients of this Suite in Keycloak, whose secrets stay valid until someone removes them, " +
 		"and its OpenSearch user"
 	switch {
 	case kind == nsOK:
-		return true, false, nil
+		return sp, false, nil
 	case kind == nsNoLabel && sp.DeletionTimestamp.IsZero():
 		msg := why + "; the deletion of this Suite waits for it, and its finalizer stays"
+		r.warn(s, "PlatformCleanupHeld", "%s", msg)
 		setState(&s.Status.Conditions, s.Generation, namespaceStopState(sp, reason), reason, msg)
-		return false, true, r.writeStatus(ctx, s, before)
+		return nil, true, r.writeStatus(ctx, s, before)
 	case kind == nsUnreadable:
 		msg := why + "; the deletion of this Suite waits and retries, and its finalizer stays (the operator needs get on namespaces)"
 		r.warn(s, "PlatformCleanupHeld", "%s", msg)
 		setState(&s.Status.Conditions, s.Generation, stateDegraded, reason, msg)
-		return false, true, r.writeStatus(ctx, s, before)
+		return nil, true, r.writeStatus(ctx, s, before)
 	case kind == nsOtherLabel:
 		r.warn(s, "PlatformCleanupSkipped", "%s; the operator releases this Suite and cleans up only in its own namespace "+
 			"(deletionPolicy %s honoured): nothing on the platform side; left for the owner of namespace %s and the admin of "+
 			"SuitePlatform %s: %s", why, s.Spec.DeletionPolicy, sp.Spec.Namespace, sp.Name, leftNoNamespace)
-		return false, false, nil
+		return nil, false, nil
 	}
-	// Not found, or no label while the platform is being deleted.
+	// Not found, or no label while the platform is being deleted: no wait text then, the platform labels nothing any more.
+	if kind == nsNoLabel {
+		why = "namespace " + sp.Spec.Namespace + " of SuitePlatform " + sp.Name + ", which is being deleted, carries no label " +
+			lasuitev1alpha1.LabelPlatform
+	}
 	r.warn(s, "PlatformCleanupSkipped", "%s; the operator releases this Suite with no cleanup on the platform side; left for the "+
 		"cluster admin: %s", why, leftNoNamespace)
-	return false, false, nil
+	return nil, false, nil
 }
 
 // refusedByGuardrails ends the pass of a Suite that its guardrails refuse: Degraded with the refusal, nothing applied. A host
@@ -481,7 +488,9 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		}
 		enrolled = refusal == nil
 		rightOnly = refusal != nil && refusal.Reason == lasuitev1alpha1.ReasonNamespaceNotManaged
-		if !enrolled {
+		// A delete with no platform side has said what it leaves in the Warning of platformSideOfDelete: no second Warning from the
+		// same pass (A3' of lsn-main's round-3 verdict).
+		if !enrolled && platformSide != nil {
 			left := "its OpenSearch user and Secret, its realm and its clients, which status.identityResiduals of the platform lists"
 			if rightOnly {
 				left = "its OpenSearch user and Secret; its clients in Keycloak are still revoked"
@@ -511,8 +520,8 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		}
 		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
 	}
-	if platformSide {
-		if err := r.cleanUpPlatformSide(ctx, s, enrolled, rightOnly, goingSince); err != nil {
+	if platformSide != nil {
+		if err := r.cleanUpPlatformSide(ctx, s, platformSide, enrolled, rightOnly, goingSince); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -529,15 +538,16 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 }
 
 // cleanUpPlatformSide is the platform side of the delete of a Suite, only when platformSideOfDelete allows it: the identity (from the
-// record when the namespace is not enrolled any more) and the OpenSearch user.
-func (r *SuiteReconciler) cleanUpPlatformSide(ctx context.Context, s *lasuitev1alpha1.Suite, enrolled, rightOnly bool,
-	goingSince *time.Time) error {
+// record when the namespace is not enrolled any more) and the OpenSearch user, on sp, the SuitePlatform that platformSideOfDelete
+// checked.
+func (r *SuiteReconciler) cleanUpPlatformSide(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	enrolled, rightOnly bool, goingSince *time.Time) error {
 	switch {
 	case !enrolled && !rightOnly:
 		// What the record still names goes to the platform, for the cluster admin.
-		return r.residualsWhenNotEnrolled(ctx, s)
+		return r.residualsWhenNotEnrolledOf(ctx, s, sp)
 	case !enrolled:
-		if err := r.cleanUpIdentity(ctx, s, goingSince); err != nil {
+		if err := r.cleanUpIdentityOf(ctx, s, sp, goingSince); err != nil {
 			if errors.Is(err, errHoldHTTPS) {
 				r.warn(s, "RealmDeleteWaiting", "the identity of the Suite is not cleaned up yet: %s", holdHTTPSMessage)
 			}
@@ -545,7 +555,7 @@ func (r *SuiteReconciler) cleanUpPlatformSide(ctx context.Context, s *lasuitev1a
 		}
 		return nil
 	}
-	if err := r.cleanUpIdentity(ctx, s, goingSince); err != nil {
+	if err := r.cleanUpIdentityOf(ctx, s, sp, goingSince); err != nil {
 		if errors.Is(err, errHoldHTTPS) {
 			// The finalizer waits, and nothing in the status of a Suite that is being deleted is looked at: the event is what the
 			// person who deletes it can read.
@@ -553,7 +563,7 @@ func (r *SuiteReconciler) cleanUpPlatformSide(ctx context.Context, s *lasuitev1a
 		}
 		return fmt.Errorf("clean up the identity of the Suite: %w", err)
 	}
-	if err := r.deleteOpenSearchAccess(ctx, s); err != nil {
+	if err := r.deleteOpenSearchAccessOf(ctx, s, sp); err != nil {
 		return fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
 	}
 	return nil
