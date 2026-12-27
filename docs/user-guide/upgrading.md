@@ -731,6 +731,96 @@ resource of a `Suite` by hand.
   `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
   `suites/status` into a role of a team breaks it.
 
+## Upgrading the operator to v0.11.4
+
+`v0.11.4` has one fix and nothing to do unless a platform was ever in `NamespaceConflict`, or had a `cnpgClusterRef` into the namespace of
+another platform. Nothing in the API, in the suite release (`2027.1.0-alpha.15`) or in the charts changes.
+
+From `v0.11.4`, the SuitePlatform and Suite controllers read and write nothing, for that platform and its `Suite`s, in the namespace
+of a `SuitePlatform` in `NamespaceConflict`. That platform's conditions say `NamespaceConflict`, and its `IdentityReady` is removed. The residual
+until `v0.12` is the read, by the controllers of the apps, of the CA bundles that they trust in that namespace: the ConfigMap `lsn-trusted-ca`, the
+ConfigMap `openshift-service-ca.crt`, and the Secret that `network.tls.trustedCASecretRef` names.
+
+To find out whether this concerns you, the cluster admin lists names only:
+`KUBERC=off command kubectl get suiteplatforms.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,NS:.spec.namespace,CNPG:.spec.identity.keycloak.database.cnpgClusterRef.namespace'`.
+A `CNPG` namespace that is the namespace of another `SuitePlatform`, or a platform that ever showed `NamespaceConflict`, is
+a case below.
+
+- **If a platform was ever in `NamespaceConflict` before `v0.11.4`, or had a `cnpgClusterRef` into the namespace of another
+  `SuitePlatform`.** This applies when a `SuitePlatform` (here B) had a `spec.namespace` labelled
+  `lasuite.startx.fr/platform` for another `SuitePlatform` (here A), or an empty label, while an earlier operator ran; or
+  when B's `cnpgClusterRef` named a cluster in A's namespace, with no conflict needed. The cluster admin who owns A's
+  namespace decides what to do. The operator cleans up nothing, and cannot tell what was sent. The label race of
+  `v0.11.3` may also have given the label to the wrong platform: the platform now "in conflict" may be the real owner of that
+  namespace, which the cluster admin checks before acting on B.
+  - **B with `spec.identity.keycloak.external` and `realmManagement: Managed`.** The operator read the Secret of A's
+    namespace that B's `adminSecretRef` names, and logged in with its `username` and `password` at B's
+    `spec.identity.keycloak.external.url`. Treat that password as known to whoever runs that URL: change it in the Keycloak
+    where that admin lives. If that URL is a Keycloak that you run, the operator also made the client `lsn-operator-<B>`
+    there, in the master realm. Delete that client unless B is meant to keep it, and delete the Secret
+    `<B>-keycloak-operator-client` of A's namespace, after a dry run:
+    `KUBERC=off command kubectl -n <namespace of A> delete secret <B>-keycloak-operator-client --dry-run=server -o name`,
+    then the same without `--dry-run=server`.
+  - **B with a managed Keycloak and `spec.identity.keycloak.database.external`.** The operator read the Secret of A's
+    namespace that `credentialsSecretRef` names, and logged in with it at B's `database.external.host`. Change that
+    password on that database server, then in that Secret. B's Keycloak pods used that credential the whole time, so the change stops
+    them until B is deleted or fixed.
+  - **B with a managed Keycloak and a managed database with `database.backup`.** The operator read the Secret that
+    `backup.credentialsSecretRef` names in A's namespace. Change those keys where they live (the object store), then in that
+    Secret; and decide with the owner of the bucket of B's `destinationPath` what happens to the backups there.
+  - **B with a managed Keycloak.** The operator applied objects of B in A's namespace (`<B>-keycloak-db`, `<B>-keycloak`,
+    the Secrets `<B>-keycloak-*`). They are owned by B and go with B. On OpenShift, with a Keycloak that the operator runs, one of them has a fixed name: the ConfigMap `lsn-trusted-ca`, which OpenShift fills with the
+    trusted CA bundle of the cluster. A's own pass writes a ConfigMap of the same name in its namespace. B's pass applied it with forced
+    ownership, so B may now be its controller. Before deleting B, check whose it is (names only):
+    `KUBERC=off command kubectl -n <namespace of A> get configmap lsn-trusted-ca -o custom-columns='NAME:.metadata.name,OWNER-KIND:.metadata.ownerReferences[*].kind,OWNER:.metadata.ownerReferences[*].name'`.
+    If its owner is B, deleting B also deletes A's ConfigMap. A's next pass makes it again, and until then the apps of A's `Suite`s
+    wait for it. This was not tested on a cluster.
+  - **B with a managed OpenSearch.** The operator applied B's shared OpenSearch objects in A's namespace (the cluster
+    `<B>-opensearch`, a name cut short for a long B, and the users, roles and role bindings of B's `Suite`s). They are owned by B or its `Suite`s and go
+    with them.
+  - **A `Suite` of B with an external PostgreSQL, Valkey, S3 service or OpenSearch set in B's `spec.components`.** For
+    each of these components, the operator read the Secret of A's namespace that `credentialsSecretRef` names. It sent the
+    keys of that Secret to the endpoint that B names, and wrote them into the connection Secrets of that `Suite`, in the
+    `Suite`'s namespace. Those Secrets are:
+    - for PostgreSQL, `<suite>-docs-database`, `<suite>-docs-collaboration-database`, `<suite>-drive-database` and
+      `<suite>-messages-database`;
+    - for Valkey, `<suite>-<app>-cache` and `<suite>-<app>-durable-cache` for each app that has a cache, and
+      `<suite>-filescanner-durable-cache`;
+    - for S3, `<suite>-<app>-object-storage`;
+    - for OpenSearch, `<suite>-messages-search`, whose `url` holds the credentials.
+
+    Change those credentials where they live. Then delete those connection Secrets: only those names, only in the
+    namespaces of B's `Suite`s, and only after a dry run. Use
+    `KUBERC=off command kubectl -n <namespace of the Suite> delete secret <name> --dry-run=server -o name`, then the same
+    without `--dry-run=server`; never read their values. The apps of those `Suite`s stop once their Secrets are gone: the
+    team of that namespace and the admin of B decide when.
+  - **B with `spec.identity.keycloak.database.cnpgClusterRef` into a namespace of another platform.** The operator wrote,
+    in that namespace, the role password Secret `<B>-keycloak-db-role`, the role `<B>_keycloak` (the dashes of B's name as
+    underscores) in that `Cluster`, and the `Database` `<B>-keycloak`. The owner of that cluster decides whether they stay,
+    and changes the password of that role if it stays.
+  - **While B exists, list what it left (read only, names only):**
+    `KUBERC=off command kubectl get secrets,configmaps -n <namespace of A> -o custom-columns='KIND:.kind,NAME:.metadata.name,OWNER-KIND:.metadata.ownerReferences[*].kind,OWNER:.metadata.ownerReferences[*].name'`.
+    Keep the lines whose OWNER-KIND is `SuitePlatform` and whose OWNER is not `<A>`. Never `-o yaml` or `-o json` on these
+    Secrets: they print the values. Once B is deleted these objects are gone; the credentials that were sent, and the
+    Keycloak client, are not.
+- **The delete of B's `Suite`s, from `v0.11.4`.** While B's namespace is another platform's (or its label is empty, or B
+  reports `NamespaceConflict`), deleting a `Suite` of B releases it at once: the operator cleans up only in the `Suite`'s own
+  namespace (as its `deletionPolicy` says: with `Retain` it keeps the data there), and does nothing on the platform side. A Warning
+  `PlatformCleanupSkipped` names what is left for the owner of A's namespace and the admin of B: the clients of that `Suite`
+  in Keycloak, whose secrets stay VALID until someone removes them, its realm, and its OpenSearch user. If B's namespace no
+  longer exists, the `Suite` is released the same way, with no platform-side cleanup. While B's namespace has no label yet,
+  the delete waits for B's next pass, with a Warning `PlatformCleanupHeld`. When B is being deleted, it is released as above instead. A
+  read of B's namespace that is forbidden or fails holds the delete the same way (the operator needs `get` on namespaces). Known limit
+  until `v0.12`: a `Suite` whose own namespace is being deleted is held too while B cannot label its namespace, so the deletion of that
+  namespace waits for the cluster admin, who fixes B or deletes it.
+- **To end the conflict.** `spec.namespace` is immutable, so the cluster admin deletes B (its `Suite`s first, which are
+  released as above) and creates it again on a namespace of its own.
+- **The release.** `v0.11.4` is cut from the branch `release/0.11`, not from `main`
+  ([ADR-0032](../adr/ADR-0032-patch-releases-from-a-release-branch.md)). Its images are signed by the workflow of the tag as before
+  (`release.yml@refs/tags/v0.11.4`); the release notes name the branch, and the exact list of its commits is in the summary of the job
+  `Check the tagged commit` of the release run and in `git log origin/main..v0.11.4`. The next minor lists `v0.11.4` in its catalog, so a
+  cluster on `v0.11.4` has an upgrade path.
+
 ## Upgrading the operator to v0.11.3
 
 `v0.11.3` has one exception to the patch rule, accepted by the user on 2026-12-22: a `Suite` with a hostname that breaks
