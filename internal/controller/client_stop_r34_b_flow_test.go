@@ -192,6 +192,16 @@ func TestRevB34CaseIIIActsBeforeTheLever(t *testing.T) {
 	}
 }
 
+// revb35Client is the state of the own client in the fake, as a string (R1 F3 of lsn-main's round 34, a NIT: the refused states
+// assert no write, not only their text).
+func revb35Client(x *revb34Run) string {
+	c := x.f.ClientByClientID(keycloak.MasterRealm, identity.OperatorClientID(x.sp.Name))
+	if c == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s %v %v %v %v %s %v", c.ID, c.Enabled, c.ServiceAccountsEnabled, c.Public, c.BearerOnly, c.Secret, c.Attributes)
+}
+
 // TestRevB34TheVerifyExitIsWrapped (QB1/QB3): both refused passes, both targets, every mark, the admin works and bootstrap() writes
 // the client, then adminAPIProven fails (bootstrapWith's second why): the text carries refusedRevocationStop whole (class b), and on an
 // external Keycloak with the mark of this target the lever of F1 with no ask after the stop of the mark (class a).
@@ -216,7 +226,11 @@ func TestRevB34TheVerifyExitIsWrapped(t *testing.T) {
 					w := revb34World{external: external, mark: mark, bootstrapped: st.bootstrapped, refused: st.refused,
 						clientErr: invalidClient(), verifyErr: v.verifyErr, realmExists: v.realmExists}
 					x := revb34New(t, &w)
+					before := revb35Client(x)
 					why, _ := x.pass(t)
+					if sname != "neither recorded nor refused" && revb35Client(x) != before {
+						t.Errorf("%s, verify %s, external %v, mark %q: a refused pass wrote the client", sname, vname, external, mark)
+					}
 					at := fmt.Sprintf("%s, verify %s, external %v, mark %q", sname, vname, external, mark)
 					// Adapted (the record gate, M3 of lsn-main's verdict on 6270e979): a refused pass writes nothing, so its text is
 					// the gate's; the verify exit is reached when the client is neither recorded nor refused.
@@ -267,7 +281,11 @@ func TestRevB34EveryBootstrapExitIsWrapped(t *testing.T) {
 					w := revb34World{external: external, mark: mark, bootstrapped: st.bootstrapped, refused: st.refused,
 						clientErr: invalidClient(), adminFindErr: e.adminFindErr, foreignTag: e.foreignTag}
 					x := revb34New(t, &w)
+					before := revb35Client(x)
 					why, _ := x.pass(t)
+					if sname != "neither recorded nor refused" && revb35Client(x) != before {
+						t.Errorf("%s, %s, external %v, mark %q: a refused pass wrote the client", sname, ename, external, mark)
+					}
 					at := fmt.Sprintf("%s, %s, external %v, mark %q", sname, ename, external, mark)
 					neither := sname == "neither recorded nor refused"
 					if !neither && !strings.Contains(why, refusedGateWhy) || neither &&

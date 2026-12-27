@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -103,7 +104,9 @@ func revB31Pass(t *testing.T, name, ns string, w revB31World) (string, string) {
 			t.Fatal(err)
 		}
 	}
-	r := &SuitePlatformReconciler{Client: r33Wrap(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()), Scheme: scheme}
+	// Adapted (S-5 of lsn-main's verdict on 55de9219): a recorder through the net, so that an event of the pass is scanned too.
+	r := &SuitePlatformReconciler{Client: r33Wrap(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()), Scheme: scheme,
+		Recorder: r33Rec(events.NewFakeRecorder(64))}
 	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
 		if a, ok := cr.(keycloak.AdminPassword); ok {
 			e := w.givenErr

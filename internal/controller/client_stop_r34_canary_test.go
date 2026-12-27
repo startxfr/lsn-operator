@@ -183,6 +183,9 @@ func TestR34EveryCanaryHarnessIsWired(t *testing.T) {
 		r := w.suiteReconciler(&sent, r33Rec(events.NewFakeRecorder(64)))
 		_, _ = r.Reconcile(r33Ctx(context.Background()), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.suite)})
 	}, true, true, true, false, false) // the pass of its own platform logs nothing; its context is r33Ctx above
+	// Added (S-5 of lsn-main's verdict on 55de9219): the full platform world.
+	check("r34World, managed", func() { r34World(t, "managed", lasuitev1alpha1.PlatformKubernetes, nil) },
+		true, true, true, false, true)
 }
 
 // r34World is one full SuitePlatform world of the canary spec (M7 of lsn-main's verdict on 6270e979): a managed Keycloak whose database

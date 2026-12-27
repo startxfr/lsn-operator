@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,6 +78,7 @@ type r33Canary struct {
 	forms  map[string][]string // canary -> the forms in which it is looked for (r33Forms)
 	// The wiring counters (C34-6 of lsn-security's R11 on 6270e979): Secrets masked on a read, objects written, status writes, events.
 	reads, writes, statuses, events int
+	learned                         int // values learned on a write (learn)
 }
 
 // r33Forms are the forms of a canary that a write or a log may hold (M4 of lsn-main's verdict on 6270e979): the canary itself, its
@@ -106,8 +109,8 @@ func (c *r33Canary) mask(s *corev1.Secret) {
 	c.reads++
 	for k, v := range s.Data {
 		// An empty value stays empty: a "key is missing" branch must be taken while the net runs too (C34-5).
-		if r33CanaryPlain[k] || len(v) == 0 || bytes.HasPrefix(v, []byte("fake-canary-")) {
-			continue
+		if r33CanaryPlain[k] || len(v) == 0 || bytes.HasPrefix(v, []byte("fake-canary-")) || c.source[string(v)] != "" {
+			continue // a value learned on a write (learn) is read as it is: the pass that wrote it may send it
 		}
 		key := s.Namespace + "/" + s.Name + "/" + k + "/" + string(v)
 		canary, ok := c.byOrig[key]
@@ -185,6 +188,12 @@ func (c *r33Canary) write(verb string, obj any) {
 		for k, v := range s.StringData {
 			c.scan(where+" stringData "+k, v, func(canary string) bool { return c.allowedIn(canary, s.Namespace, s.Name, k) })
 		}
+		for k, v := range s.Data {
+			c.learn(s.Namespace, s.Name, k, string(v))
+		}
+		for k, v := range s.StringData {
+			c.learn(s.Namespace, s.Name, k, v)
+		}
 		return
 	}
 	raw, err := json.Marshal(obj)
@@ -192,6 +201,48 @@ func (c *r33Canary) write(verb string, obj any) {
 		raw = []byte(fmt.Sprintf("%+v", obj))
 	}
 	c.scan(fmt.Sprintf("%s %T", verb, obj), string(raw), nil)
+}
+
+// maskUnstructured masks a Secret read in its unstructured form (C35-2 of lsn-security's R11 on 55de9219: madeBySuite and
+// releaseInfra read Secrets so): its data decoded, masked and encoded again; any other kind is left as it is.
+func (c *r33Canary) maskUnstructured(u *unstructured.Unstructured) {
+	if u.GetAPIVersion() != "v1" || u.GetKind() != "Secret" {
+		return
+	}
+	s := &corev1.Secret{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, s); err != nil {
+		return
+	}
+	c.mask(s)
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(s)
+	if err != nil {
+		return
+	}
+	u.Object = obj
+	u.SetAPIVersion("v1")
+	u.SetKind("Secret")
+}
+
+// r33Generated is the shape of a value that the operator makes in a pass (infra.Password, a key): 20 or more letters, digits, "-" or
+// "_". Names, URLs and the fake values of the harnesses are not learned.
+var r33Generated = regexp.MustCompile(`^[A-Za-z0-9_-]{20,}$`)
+
+// learn makes a canary of a value that a reconciler writes to a Secret and that no read gave it (C35-1 of lsn-main's verdict on
+// 55de9219): the new secret of W, made in the pass by infra.Password and sent to Keycloak, is then looked for in every other sink, as
+// the canaries read from a Secret are, with its Secret as its source (the same exact allow-list).
+func (c *r33Canary) learn(namespace, name, key, v string) {
+	if r33CanaryPlain[key] || strings.HasPrefix(v, "fake") || strings.Contains(v, "fake-canary-") || !r33Generated.MatchString(v) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.source[v] != "" {
+		return
+	}
+	c.learned++
+	c.source[v] = namespace + "/" + name
+	c.key[v] = key
+	c.forms[v] = r33Forms(v)
 }
 
 // r33Wrap wraps a fake client of a harness while the canary spec runs: Secrets read are masked, writes are scanned.
@@ -206,6 +257,9 @@ func r33Wrap(cl client.WithWatch) client.WithWatch {
 			if s, ok := obj.(*corev1.Secret); ok && err == nil {
 				c.mask(s)
 			}
+			if u, ok := obj.(*unstructured.Unstructured); ok && err == nil {
+				c.maskUnstructured(u)
+			}
 			return err
 		},
 		List: func(ctx context.Context, w client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -213,6 +267,11 @@ func r33Wrap(cl client.WithWatch) client.WithWatch {
 			if l, ok := list.(*corev1.SecretList); ok && err == nil {
 				for i := range l.Items {
 					c.mask(&l.Items[i])
+				}
+			}
+			if l, ok := list.(*unstructured.UnstructuredList); ok && err == nil {
+				for i := range l.Items {
+					c.maskUnstructured(&l.Items[i])
 				}
 			}
 			return err
@@ -241,6 +300,7 @@ func r33Wrap(cl client.WithWatch) client.WithWatch {
 		SubResourceCreate: func(ctx context.Context, w client.Client, sub string, obj, subObj client.Object,
 			opts ...client.SubResourceCreateOption) error {
 			c.write("create/"+sub, obj)
+			c.write("create/"+sub+" body", subObj) // the object sent (S-5 of lsn-main's verdict on 55de9219)
 			return w.SubResource(sub).Create(ctx, obj, subObj, opts...)
 		},
 		SubResourceUpdate: func(ctx context.Context, w client.Client, sub string, obj client.Object,
