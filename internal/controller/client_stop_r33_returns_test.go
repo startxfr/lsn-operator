@@ -43,7 +43,7 @@ import (
 var r33WhySources = map[string]bool{
 	"bootstrapOperatorClient": true, "refusedPassWhy": true, "targetAdmin": true, "bootstrapWith": true, "bootstrap": true,
 	"clientWorks": true, "moveOperatorClient": true, "logsInCode": true, "adminAPIReady": true, "adminAPIProven": true,
-	"initialSecretGone": true, "hint": true, "loginCodeWhy": true,
+	"initialSecretGone": true, "hint": true, "loginCodeWhy": true, "rereadWhy": true,
 }
 
 // r33TextHelpers are the functions of the package that a why calls and that only build a text from their arguments and the target,
@@ -53,7 +53,7 @@ var r33TextHelpers = map[string]bool{
 	"capText": true, "capCondition": true, "keycloakText": true, "adminAsk": true, "adminAskFirst": true, "adminClause": true,
 	"adminFix": true, "legacyClause": true, "legacyClauseOf": true, "legacyJoin": true, "afterMark": true, "pendingStatement": true,
 	"refusedRevocationStop": true, "refusedClientOrder": true, "untaggedGate": true, "ownerText": true, "stepDGate": true,
-	"markKind": true, "joinNotes": true, "moveNotes": true, "legacyRefusedWhy": true,
+	"markKind": true, "joinNotes": true, "moveNotes": true, "legacyRefusedWhy": true, "stoppedGate": true,
 }
 
 // r33Return is one classified return: key is function#ordinal (in source order, function literals excluded).
@@ -63,13 +63,15 @@ type r33Return struct {
 
 // r33Returns is the table. Classes: "none" (no why: an error, or ""), "a+b" (the way out goes through refusedPassWhy, or is one of
 // its branches), "src" (a why that reaches bootstrapOperatorClient only through refusedPassWhy), "c" (not reached under (a) or (b),
-// the reason says why).
+// the reason says why), "a" (a why that bypasses refusedPassWhy and is reached on an external target with this target's mark: it
+// carries its own order, checked by r33CheckA; the reason says where).
 // The reasons of class c.
 const (
 	r33Move              = "the move path: the Secret names the client of v0.5, so client-refused (written only on the path of the own client, and removed by markBootstrapped) and the mark of this target (set by the move itself, at its end) are not there unless a person wrote them; its texts are pinned by the move notes matrix"
 	r33ClientAnswered    = "the own client answered this pass with no refusal of a gone or disabled client (no answer, unauthorized_client, invalid_request, a 401 page): bootstrapOperatorClient returns the text of clientWorks as it is (#6), F4 does not apply (invalid_request is not undone by a realign, and no answer changes nothing: lsn-main's ruling 3 on round 32); checked by TestR33EveryWayOutOfARefusedOrMarkedPass: a way out carries the doubt of a revocation before it, no ask before the gate of step d, and on an external target with this target's mark the lever of F1"
 	r33NeitherNorOwnMark = "neither recorded nor refused, and not an external target with this target's mark: (a) and (b) do not hold, the reason goes as it is"
-	r33Stopped           = "E and E' of lsn-main's ruling M3 on 6270e979: a client that a person stopped gets no write and its whole text (stoppedText): the doubt of a revocation, refusedRevocationStop whole, the owner who sets it back, then the clause of the mark, which carries the lever of F1 on an external target with this target's mark; (b) never holds here, since the record gate returns before any bootstrap; checked by TestR34EveryPathOfAStoppedClient"
+	r33Stopped           = "E and E' of lsn-main's ruling M3 on 6270e979: a client that a person stopped gets no write and its whole text (stoppedText), which bypasses refusedPassWhy; (b) never holds here, since the record gate returns before any bootstrap. Reached under (a) on an external target with this target's mark (S35-1 of lsn-main's verdict on 55de9219): there it is in the form of case (iii), the clause of the mark first, which ends on the lever of F1, then the set-back after its otherwise; on a Keycloak that the operator runs the gate of step d comes before the set-back (S35-2). Checked by r33CheckA in TestR34EveryPathOfAStoppedClient and TestR35TheStoppedTextPutsTheLeverAndTheGateFirst"
+	r33Reread            = "the why of the second read of the client (rereadWhy, S-1 of lsn-main's verdict on 55de9219): its stopped text is the one of bootstrap#7 (class a, r33Stopped), its other texts (a read that fails, a client that changed) reach bootstrapOperatorClient only through refusedPassWhy (src)"
 )
 
 var r33Returns = []r33Return{
@@ -135,13 +137,19 @@ var r33Returns = []r33Return{
 	{"bootstrap#4", "9e607b29482e2732fbaeab9fb2ddde06de03509d8c0418eb9bd00bcdd0d2313c", "src", ""},
 	{"bootstrap#5", "fdb272e323afa09e102037db0e10c5480210df0e1b4810ddbc4bf9605b942e86", "src", ""},
 	{"bootstrap#6", "6c4e491730c030d5afa86ddac344b06f3ebf2f820abce2472c0a4e572d573640", "src", ""},
-	{"bootstrap#7", "e5fc58509dd5e1895a9b02d0db4217ef79419e7c8b8487e89a2c9802c7b04eeb", "c", r33Stopped},
+	{"bootstrap#7", "e5fc58509dd5e1895a9b02d0db4217ef79419e7c8b8487e89a2c9802c7b04eeb", "a", r33Stopped},
 	{"bootstrap#8", "0b02af71283f64c874d7cedff18a24b5739b8ae72abe4b7335b4d95d21b52d17", "none", ""},
-	{"bootstrap#9", "3cceb4ad6382872f62b4d96550b4ae9aed8e13547e543741a9d3d332366f0e2e", "src", ""},
-	{"bootstrap#10", "ad725d247659cb323472f5793c6bf152b2586ceba33e0bb3fb70bc834a89ca89", "src", ""},
-	{"bootstrap#11", "9dd3503ca69d00cf0f1d9a5ef834af5677839017d704332fca50365d9a124c82", "src", ""},
-	{"bootstrap#12", "e6f7caa63a6fb80dae3c24da7e8fff2ac9d983798e1c7b8cabce273448835597", "src", ""},
-	{"bootstrap#13", "97603c4f33b332da0092be883d6d6230810d06d900a21634012b581d53fa2eae", "none", ""},
+	{"bootstrap#9", "0788bbc86e7a5b43a4e3ff1affcf70ea6f4bc8bc184e3ebdd8f7098ec9a4f4dd", "a", r33Reread},
+	{"bootstrap#10", "3cceb4ad6382872f62b4d96550b4ae9aed8e13547e543741a9d3d332366f0e2e", "src", ""},
+	{"bootstrap#11", "ad725d247659cb323472f5793c6bf152b2586ceba33e0bb3fb70bc834a89ca89", "src", ""},
+	{"bootstrap#12", "9dd3503ca69d00cf0f1d9a5ef834af5677839017d704332fca50365d9a124c82", "src", ""},
+	{"bootstrap#13", "e6f7caa63a6fb80dae3c24da7e8fff2ac9d983798e1c7b8cabce273448835597", "src", ""},
+	{"bootstrap#14", "97603c4f33b332da0092be883d6d6230810d06d900a21634012b581d53fa2eae", "none", ""},
+	{"rereadWhy#1", "45962cd9b053f4d90f1b93090c702af1de11974d4ce1c362ac90124cc58e45be", "src", ""},
+	{"rereadWhy#2", "45826c44e9c180afd41d24438f4b9a6e1906215499003d32ce003e0bcae4bd4a", "src", ""},
+	{"rereadWhy#3", "45962cd9b053f4d90f1b93090c702af1de11974d4ce1c362ac90124cc58e45be", "src", ""},
+	{"rereadWhy#4", "61339dac4173a4863f11ad5d7f0b9651aab929eade93f9d0f72cf8b6f1ca22d9", "a", r33Stopped},
+	{"rereadWhy#5", "7936a40ae42cce1f71c8648d4ca6d79c69928171b2444521f92ce6a43ef80e67", "none", ""},
 	{"adminAPIProven#1", "12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126", "none", ""},
 	{"adminAPIProven#2", "9f4b5c87c69a8c2f5a014b7f18e3fb0556252b13ad08f42fb349b70a67a14792", "src", ""},
 	{"adminAPIProven#3", "943df9a2a6c4b03e85a44e08aeaa2842a44526b717852b228b69adfd2e8b307f", "src", ""},
@@ -258,9 +266,9 @@ func TestR33EveryReturnOfTheWhyIsClassified(t *testing.T) {
 		}
 		switch r.class {
 		case "none", "a+b", "src":
-		case "c":
+		case "a", "c":
 			if len(r.reason) < 20 {
-				t.Errorf("%s: class c needs its reason", r.key)
+				t.Errorf("%s: class %s needs its reason", r.key, r.class)
 			}
 		default:
 			t.Errorf("%s: unknown class %q", r.key, r.class)
@@ -385,15 +393,29 @@ func TestR33EveryWayOutOfARefusedOrMarkedPass(t *testing.T) {
 // lever (M1 of lsn-main's verdict on 6270e979: the class widened to "no act or ask before the first lever"), case folded, as whole
 // words: "its owner renames or removes theirs" (the act of another owner) and "that deletes its Keycloak" (under a "never") are no
 // act of the reader. The delete of the Secret of the client, which may come before the lever, drops the mark, so no step follows it.
-var r33ActsBeforeTheLever = regexp.MustCompile(`\b(remove|deletes it|removes realms|restore|give an admin)\b`)
+// Adapted (S35-1 of lsn-main's verdict on 55de9219): the set-back and the enable of a stopped client are acts too ("only its owner
+// does", "the operator never enables it" state the acts of others).
+var r33ActsBeforeTheLever = regexp.MustCompile(`\b(remove|deletes it|removes realms|restore|give an admin|sets it back|set it back|` +
+	`enable it|enable the client)\b`)
+
+// r33RecordedHead is the head of the text of the first refused pass (refusedPassWhy, recorded): the client is recorded as refused.
+const r33RecordedHead = " is refused as gone or disabled, or half made: if you did not delete or disable it, ask who did; "
 
 // r33CheckA is class (a): an ask on an external target with this target's mark carries F1's lever and the decision of the owner of
-// that Keycloak, no act or ask comes before the first lever (by position), and no ask follows the stop of the mark.
+// that Keycloak, no act or ask comes before F1's lever (by position), and no ask follows the stop of the mark. Adapted (S35-1 of
+// lsn-main's verdict on 55de9219): the lever is externalAdminLever itself, never F4's take-out, which holds the same words inside the
+// branch "if it was deleted"; after the stop of the mark, lsn-main's "(to keep it out, disable it instead)" of stoppedNever, in the
+// otherwise branch of a stopped client, is no ask that the stop forbids. A text of a client recorded as refused (r33RecordedHead) keeps
+// the first lever, F4's take-out: the record gate writes nothing to the client until the delete of its Secret, which drops the mark, so
+// no step follows an act there (a reading sent to lsn-main with the fold of its verdict on 55de9219).
 func r33CheckA(t *testing.T, at, why string) {
 	t.Helper()
-	lever := strings.Index(why, "delete this platform's Secret <adminSecretRef>")
+	lever := strings.Index(why, externalAdminLever)
 	if lever < 0 || !strings.Contains(why, "only once the owner of that Keycloak decides") {
 		t.Errorf("(a) %s: an ask with no lever of F1: %q", at, why)
+	}
+	if strings.Contains(why, r33RecordedHead) {
+		lever = strings.Index(why, "delete this platform's Secret <adminSecretRef>")
 	}
 	if lever >= 0 {
 		if act := r33ActsBeforeTheLever.FindString(revb27Fold(why[:lever])); act != "" {
@@ -401,7 +423,7 @@ func r33CheckA(t *testing.T, at, why string) {
 		}
 	}
 	if i := strings.LastIndex(why, legacyDeleteOnceStop); i >= 0 {
-		rest := revb27Fold(why[i+len(legacyDeleteOnceStop):])
+		rest := strings.ReplaceAll(revb27Fold(why[i+len(legacyDeleteOnceStop):]), revb27Fold("(to keep it out, disable it instead)"), "")
 		for _, ask := range revb32Asks {
 			if strings.Contains(rest, ask) {
 				t.Errorf("(a) %s: %q after the stop of the mark: %q", at, ask, rest)

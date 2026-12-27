@@ -965,7 +965,10 @@ func TestTheTag31DocSentences(t *testing.T) {
 			"operator no admin (step d), set `bearerOnly=false` only once no admin of the operator logs in (step d with no " +
 			"residual); while one may, keep it as it is, tell the owners and stop there. Otherwise, after the strip of step d on a Keycloak that " +
 			"the operator runs (on an external one, nothing is stripped), after a revocation, whoever made it, or on their " +
-			"word: first the way out": 1,
+			"word, in this order, so that the client is never enabled, confidential and holding the kept secret at once (the " +
+			"operator writes nothing to a bearer-only client, so the way out alone clears nothing): disable the client, then set " +
+			"`bearerOnly=false` as above, then regenerate its secret in Keycloak (never a read of it), then enable it, then use the " +
+			"way out": 1, // adapted (RA35-3 of lsn-main's verdict on 55de9219)
 		// RA26-4 in the doc gates.
 		// The strip names its scope at every doc gate (the MUST of lsn-main's verdict on 8b26bd37).
 		"Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped),": 5,
@@ -978,10 +981,11 @@ func TestTheTag31DocSentences(t *testing.T) {
 	}
 	// Every "first the way out (" of the guide comes right after the gate and the strip (the survivor D110-gate-invalid: a block
 	// with a gate could hold a second, ungated way out).
-	// The bearer-only paragraph gives the gate before both branches (SHOULD 7 of lsn-main's verdict on 8b26bd37).
-	if n, gated := strings.Count(text, "first the way out ("), strings.Count(text, "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out (")+
-		strings.Count(text, "Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), after a revocation, whoever made it, or on their word: first the way out ("); n != gated || n != 2 {
-		t.Errorf("%d \"first the way out\" in identity.md, %d after the gate; want 2 and 2", n, gated)
+	// The bearer-only paragraph gives the gate before both branches (SHOULD 7 of lsn-main's verdict on 8b26bd37); adapted (RA35-3 of
+	// lsn-main's verdict on 55de9219): its branch of a revocation now ends on the way out, after the enable, so one "first the way out"
+	// is left, the one of invalid_request.
+	if n, gated := strings.Count(text, "first the way out ("), strings.Count(text, "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out ("); n != gated || n != 1 {
+		t.Errorf("%d \"first the way out\" in identity.md, %d after the gate; want 1 and 1", n, gated)
 	}
 	for _, want := range []string{
 		"If the check after that `404` fails, the note still says that the roles were copied, and the mark and the admins stay.",

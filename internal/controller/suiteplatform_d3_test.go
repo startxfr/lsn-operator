@@ -107,8 +107,9 @@ type d3 struct {
 	blip    bool // the client of the operator is refused for a moment, though it exists
 	own     bool // the client of the operator is refused by Keycloak
 	logins  []string
-	// failPatches is the number of patches of Secrets that fail with an API error, before they work again.
-	failPatches int
+	// failPatches is the number of patches of Secrets that fail with an API error, before they work again; passPatches the number
+	// that go through before those failures start (the patch of W comes first: S-7 of lsn-main's verdict on 55de9219).
+	failPatches, passPatches int
 }
 
 func newD3(t *testing.T) *d3 {
@@ -131,7 +132,9 @@ func newD3(t *testing.T) *d3 {
 		Data:       map[string][]byte{"username": []byte("temp-admin"), "password": []byte("initial")}}).
 		WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object,
 			p client.Patch, opts ...client.PatchOption) error {
-			if d.failPatches > 0 {
+			if d.passPatches > 0 {
+				d.passPatches--
+			} else if d.failPatches > 0 {
 				d.failPatches--
 				return errors.New("the API server is not answering")
 			}
@@ -331,18 +334,27 @@ func TestAMissingInitialAdminSecretIsSaidAtEveryPass(t *testing.T) {
 // TestACrashBetweenTheStepsLeavesAWorkingClient checks the order (lsn-main): the client is recorded before the initial admin is
 // disabled, and the disable is recorded last, so that an API error between two steps leaves a state that the next pass finishes,
 // never a disabled admin with no record that the client works.
+//
+// Adapted (S-7 of lsn-main's verdict on 55de9219): the first patch of a bootstrap is now the store of the new secret (W), so the
+// failing patch is shifted past it: failures 1 fails the record of the client, failures 2 the record of the retirement, and the state
+// that each leaves is checked.
 func TestACrashBetweenTheStepsLeavesAWorkingClient(t *testing.T) {
 	for _, failures := range []int{1, 2} {
 		d := newD3(t)
-		d.failPatches = failures
-		// The first patch records the client; the second records the retirement.
+		d.passPatches, d.failPatches = failures, 1
+		// After the patch of W, the first patch records the client; the second records the retirement.
 		_, _, err := d.r.bootstrapOperatorClient(context.Background(), d.sp, managedTarget(d.sp, d.kc))
-		if err == nil {
-			t.Fatalf("%d: the failing patch was not reported", failures)
+		if err == nil || d.passPatches != 0 || d.failPatches != 0 {
+			t.Fatalf("%d: the failing patch was not reached or not reported: %v", failures, err)
 		}
-		d.failPatches = 0
-		if failures == 1 && d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
-			t.Error("the initial admin was disabled before the client was recorded")
+		d.passPatches, d.failPatches = 0, 0
+		recorded := d.annotations()[annotationBootstrapped] != ""
+		if failures == 1 && (recorded || d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin")) {
+			t.Errorf("the initial admin was disabled, or the client recorded, though the record of the client failed: %v",
+				d.annotations())
+		}
+		if failures == 2 && (!recorded || d.annotations()[annotationAdminRetired] != "") {
+			t.Errorf("2: the record of the retirement did not fail after the record of the client: %v", d.annotations())
 		}
 		// The next pass finishes: the client works and the initial admin ends disabled and recorded.
 		if why, _ := d.pass(); why != "" {
@@ -3560,7 +3572,14 @@ func TestARefusedClientDocGivesTheRolesAndTheOrder(t *testing.T) {
 	}
 	inOrder("Ask who disabled it before you enable it", "and only then enable the user")
 	inOrder("first the way out (delete the Secret, give an admin;", "kcadm.sh update users/<user-id>")
-	inOrder("first the way out (the realign clears the kept secret", "then `bearerOnly=false` as above")
+	// Adapted (RA35-3 of lsn-main's verdict on 55de9219): under E' the way out writes nothing to a bearer-only client, so after a
+	// revocation the client is disabled, made confidential, given a new secret in Keycloak and only then enabled, and the way out last.
+	inOrder("whoever made it, or on their word, in this order", "disable the client, then set `bearerOnly=false` as above")
+	inOrder("disable the client, then set `bearerOnly=false` as above", "then regenerate its secret in Keycloak (never a read of it)")
+	inOrder("then regenerate its secret in Keycloak (never a read of it)", "then enable it, then use the way out")
+	if strings.Contains(para, "the realign clears the kept secret") {
+		t.Error("the bearer-only paragraph still says that the way out clears the kept secret")
+	}
 	inOrder("First rule out a platform of the same name", "Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), the way out: delete the Secret")
 }
 

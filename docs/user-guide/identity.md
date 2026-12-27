@@ -1086,7 +1086,8 @@ new database gets its new initial admin disabled too.
   also writes nothing to a client of its own that is disabled, whose service accounts are off, that is public or bearer-only, or whose
   state Keycloak does not say, on every path. If you did not delete or disable that client, ask who did: if
   it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if it was disabled, the operator never
-  enables it: only its owner does, in Keycloak; if it was deleted, an admin that the operator holds makes it again, with a new secret,
+  enables it: only its owner does, in Keycloak (if the revocation was for a leaked secret, regenerate it in Keycloak before you
+  enable the client, never a read of it, then the way out); if it was deleted, an admin that the operator holds makes it again, with a new secret,
   when Keycloak answers (to keep it out, disable it instead): take it out first (on a Keycloak that the operator runs: as in step d of **The step of
   `v0.5` on a former Keycloak**; on an external one: delete this platform's Secret `<adminSecretRef>`, dry run first; if
   anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first;
@@ -1145,8 +1146,9 @@ new database gets its new initial admin disabled too.
   function named `kubectl` (one that adds a `-v` of 8 or more logs the answer: the whole Secret).
   Never `-o yaml` or `-o json` on a Secret, nor a jsonpath of its annotations: they print the values, the last-applied copy of the
   password included. The
-  operator makes a new random secret and realigns the client:
-  service accounts on, confidential, and `create-realm` of master. Before that:
+  operator makes a new random secret and realigns a client that is enabled, with its service accounts on, and confidential (and
+  gives it `create-realm` of master); it writes nothing to one that is disabled, whose service accounts are off, or that is public
+  or bearer-only (**A refused client**). Before that:
   - for a bearer-only client: if you did not make that change, ask who did: it may be a revocation by an admin of Keycloak, after a
     leaked secret for instance; if it may be a revocation (or a stop), or you cannot tell, keep it as it is, tell the owner and stop
     there; a revocation is lifted only by whoever made it, or on their word; if not,
@@ -1227,16 +1229,17 @@ new database gets its new initial admin disabled too.
   step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the operator no admin (step d), set `bearerOnly=false` only once no admin of the operator logs in
   (step d with no residual); while one may, keep it as it is, tell the owners and stop there. Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external
   one, nothing is
-  stripped), after a revocation, whoever made it, or on their word: first the way out (the realign clears the kept secret while
-  the client is still bearer-only), then
-  `bearerOnly=false` as above, and the next pass sets the new secret; with no revocation, set `bearerOnly=false`, then use the way
-  out.
+  stripped), after a revocation, whoever made it, or on their word, in this order, so that the client is never enabled,
+  confidential and holding the kept secret at once (the operator writes nothing to a bearer-only client, so the way out alone clears
+  nothing): disable the client, then set `bearerOnly=false` as above, then regenerate its secret in Keycloak (never a read of it),
+  then enable it, then use the way out; with no revocation, set `bearerOnly=false`, then use the way out.
 
   To revoke a platform's access durably, disable its client `lsn-operator-<platform>` in Keycloak (the operator never enables it
   again: only its owner does). This holds for that client only: the clients of the apps in the realms of the Suites are set back to
   enabled (**What the operator owns in a realm**). A deleted client can be made again, with a new secret, after a switch, a restore or
-  a re-made Keycloak, by an admin that the operator holds. A disable made between the operator's read of the client and its write in
-  the same pass (milliseconds) is overwritten: Keycloak has no conditional update.
+  a re-made Keycloak, by an admin that the operator holds. The operator reads the client again after it stores the new secret, and
+  writes nothing to it if it changed or stopped; a disable made between the second read and the write, in the same pass, is
+  overwritten: Keycloak has no conditional update.
 
   First rule out a platform of the same name on this Keycloak (**A refused client**); with one, or when you cannot tell, do not
   rotate or stop that way: tell the owners of both and stop. To rotate the secret of the client, the operator running on: on a
@@ -1293,9 +1296,9 @@ new database gets its new initial admin disabled too.
   `CLIENT_LOGIN` for that client; once the Secret is deleted, `LOGIN_ERROR` of the admins (client `admin-cli`:
   `kcadm.sh get events -r master -q client=admin-cli --fields type,clientId,userId,time --config <path>`) instead. Tokens already issued, which the operator reuses between
   passes, live until they expire. Once the Secret is deleted, the stop holds only while every admin stays revoked. Without the
-  delete, the refusal holds even if an admin comes back only for a platform on its own client, while that client stays enabled and
-  in place and its record holds (as in To rotate above: a new endpoint, Keycloak resource or database, or a client disabled or
-  deleted while an admin works, is a bootstrap with the `clientSecret` of the Secret); a platform still on `v0.5` waits for a
+  delete, the refusal holds even if an admin comes back only for a platform on its own client, while that client stays in place
+  and its record holds (as in To rotate above: a new endpoint, Keycloak resource or database, or a client deleted while an admin
+  works, is a bootstrap, which stores a new random secret in the Secret and sends it; a disabled client gets no write); a platform still on `v0.5` waits for a
   person as long as `lsn-operator` stays in place and refuses these credentials (its secret regenerated, its service-account user
   or the client disabled); a deleted `lsn-operator`, or a new endpoint on another Keycloak, lets it move once an admin works. A restore of the Keycloak database from before the stop brings the old secret
   back, and a recreated Keycloak resource is a new marker: redo the stop after either. In another order, the next pass (at any

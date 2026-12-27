@@ -368,13 +368,13 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 		"57ebae9c519fa5002153eb798928184607cebba9a46dcca9b6b67bba79678a92"},
 	{"identity.md", "A refused client, with invalid_request and bearer-only", "- **A refused client.**",
 		"First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
-		"64b62c03fa2960af570ce5b6efeab5337ebbc3a802b92324bd662e4ae402c12f"},
+		"ab86073138236c9a963c7bd1d495e46e9607eef2fb2b71851fc794289d583a56"},
 	{"identity.md", "To rotate", "First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
 		"To stop the operator, in this order:",
 		"bc662ce444c07eb81051fe7fd41851cd8de32b00a89a1fca05137857805e738f"},
 	// The end anchor stops before the word "Keycloak", which next to a digest reads as a key to gitleaks (the same text, the same digest).
 	{"identity.md", "To stop the operator", "To stop the operator, in this order:", "At a switch of",
-		"1d55fb7f572c719e184db04f1e0a6706825fbb873c0dbd0416e66b808fe020b1"},
+		"02c107d86d763d55e044d2eb0ac1e739cafb927afa4098c1c57394274894cc9c"},
 	// C31 (lsn-main's verdict on 55ee97a5, M8): the paragraph of the mark, read whole; the same span and digest as
 	// TestRevC31TheMarkParagraphIsWhole.
 	{"identity.md", "A mark on the Secret", "A mark on the Secret of the client (`lasuite.startx.fr/legacy-client-pending`)",

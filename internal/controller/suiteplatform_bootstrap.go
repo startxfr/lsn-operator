@@ -164,9 +164,9 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 //     (S2 of lsn-main's verdict on a81002e7, T1 of its list on 94727a8b).
 //   - The first refused pass (recorded): a pointer to the procedure, with no order yet (lsn-main's nit on 343cbc4c). The doubt of a
 //     revocation comes first, as in the second pass: it scopes the pointer, the clause of the mark and the ask that follows (M4 of
-//     lsn-main's verdict on 55ee97a5; a bootstrap enables the client again).
-//   - Neither, on an external Keycloak where the step of the client of v0.5 is still to do (a person removed client-refused, which is
-//     safe, or a client never made): the clause of the mark first, which ends on the lever of F1 and the decision of the owner of
+//     lsn-main's verdict on 55ee97a5).
+//   - Neither, on an external Keycloak where the step of the client of v0.5 is still to do (a person removed client-refused, or a
+//     client never made): the clause of the mark first, which ends on the lever of F1 and the decision of the owner of
 //     that Keycloak, then "; otherwise, " and what is wrong: the why of a bootstrap may hold an act (remove an untagged client, delete
 //     the realm of the check, remove realms), which comes after the lever only (M1 of lsn-main's verdict on 6270e979).
 //   - Else why as it is.
@@ -265,7 +265,7 @@ func stepDGate(t bootstrapTarget, creds *corev1.Secret, secret string) string {
 	}
 	keep := ""
 	if creds != nil && creds.Annotations[annotationLegacyPending] != "" { // nil: no Secret read yet, so no mark to name
-		keep = "keep the mark, "
+		keep = keepTheMark
 	}
 	return "on a Keycloak that the operator runs, while another platform may log in with a tagged " + identity.LegacyOperatorClientID +
 		" here, or you cannot tell: " + keep + "do not delete the Secret " + secret + " and give the operator no admin (identity.md, " +
@@ -707,8 +707,12 @@ func (r *SuitePlatformReconciler) rotateClientSecret(ctx context.Context, creds 
 }
 
 // stoppedText is the reason of a pass that found the client of the operator stopped in Keycloak (E and E' of lsn-main's ruling M3 on
-// 6270e979): nothing is written to it, on any path; the refused text, the owner who sets it back, and the clause of the mark, which
-// ends on the lever of F1 on an external Keycloak with the mark of this target.
+// 6270e979): nothing is written to it, on any path; the refused text, the owner who sets it back, and the clause of the mark. Once the
+// owner sets it back, the next pass bootstraps it and, where the step of the client of v0.5 is still to do, runs that step:
+//   - on an external Keycloak with the mark of this target (case (iii) of refusedPassWhy), the clause of the mark comes first, which
+//     ends on the lever of F1, and the set-back only in its "otherwise" branch (S35-1 of lsn-main's verdict on 55de9219);
+//   - on a Keycloak that the operator runs, the set-back comes after the gate of step d, in the shape of untaggedGate, whatever the
+//     mark (S35-2 of that verdict).
 func stoppedText(t bootstrapTarget, own string) string {
 	clause := ""
 	if t.creds != nil {
@@ -717,12 +721,33 @@ func stoppedText(t bootstrapTarget, own string) string {
 	stop := refusedRevocationStop(t)
 	if t.givenSecret != "" {
 		// The whole rule here, on both targets: this text is not a refused pass, and has the room.
-		stop = strings.TrimSuffix(revocationStop, "; if not: ") + "; " + stoppedNever + "; if it is neither a revocation nor a stop: "
+		stop = strings.TrimSuffix(revocationStop, "; if not: ") + "; " + stoppedNever + "; if it is neither a revocation nor a stop: " +
+			stoppedGate(t)
 	}
-	return "the client " + capText(own) + " is disabled in Keycloak, its service accounts are off, it is public or bearer-only, " +
+	text := "the client " + capText(own) + " is disabled in Keycloak, its service accounts are off, it is public or bearer-only, " +
 		"or Keycloak does not say: the operator writes nothing to it, and only the owner of the revocation enables it again, in " +
 		"Keycloak; if you did not change it, ask who did; " + stop + "its owner sets it back, in Keycloak (identity.md, A refused " +
-		"client)" + clause
+		"client)"
+	if t.givenSecret == "" && t.creds != nil && legacyPendingHere(t.creds, t) {
+		return strings.TrimPrefix(clause, "; ") + legacyJoin(clause) + text
+	}
+	return text + clause
+}
+
+// keepTheMark is what a gate of step d says first while the Secret of the client holds a mark (stepDGate, untaggedGate, stoppedGate).
+const keepTheMark = "keep the mark, "
+
+// stoppedGate is the gate of step d before the set-back of a stopped client on a Keycloak that the operator runs, in the shape of
+// untaggedGate (S35-2 of lsn-main's verdict on 55de9219, its words): once the owner sets the client back, the next pass runs the check
+// of D3 and the step of the client of v0.5 with the admin that works.
+func stoppedGate(t bootstrapTarget) string {
+	keep := ""
+	if t.creds != nil && t.creds.Annotations[annotationLegacyPending] != "" {
+		keep = keepTheMark
+	}
+	return "while another platform may log in with a tagged " + identity.LegacyOperatorClientID + " here, or you cannot tell: " +
+		keep + "keep it as it is and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); " +
+		"otherwise, after the strip of step d, "
 }
 
 // markBootstrapped writes the credentials of the operator's client and the target they
@@ -2162,7 +2187,8 @@ func managedTarget(sp *lasuitev1alpha1.SuitePlatform, kc *unstructured.Unstructu
 // that name that another owner tagged is left alone, and one that a person stopped (disabled,
 // its service accounts off, public, bearer-only, or a read that does not say) gets no write:
 // why is then the text stopped, and the second result is true (E and E' of lsn-main's ruling M3
-// on 6270e979). A stop made between the read and the update is overwritten: Keycloak has no
+// on 6270e979). With rotate, the client is read again after the new secret is stored (rereadWhy);
+// a stop made between that second read and the update is overwritten: Keycloak has no
 // conditional update (a residual of identity.md). rotate, when set, gives the secret to send,
 // stored in the Secret of the client first; own then holds it; an error of rotate ends the
 // pass before any write.
@@ -2198,6 +2224,16 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own *keycloak.ClientCr
 		if err != nil {
 			return "", false, err
 		}
+		if rotate != nil {
+			// The store of the new secret took a call to the API server between the read of the client and its write: read the
+			// client again, and write nothing unless it passes every check of the first read (S-1 of lsn-main's verdict on 55de9219
+			// and its addendum).
+			again, err := admin.FindClient(ctx, keycloak.MasterRealm, own.ClientID)
+			if why, stop := rereadWhy(ctx, found, again, err, owner, stopped); why != "" {
+				return why, stop, nil
+			}
+			found = again
+		}
 		want.ID = found.ID
 		id = found.ID
 		if err := admin.UpdateClient(ctx, keycloak.MasterRealm, want); err != nil {
@@ -2217,6 +2253,28 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own *keycloak.ClientCr
 	}
 	return "", false, nil
 }
+
+// rereadWhy is the check of the second read of the client, after W stored the new secret (S-1 of lsn-main's verdict on 55de9219 and
+// its addendum): any error, a NotFound included, writes nothing; the client must be the one of the first read, tagged by the operator
+// for this owner (or by v0.5), and not stopped (an unread state included), as bootstrap checked it. A stopped client gets its text; the
+// Secret keeps the new secret, not marked bootstrapped, so the next pass bootstraps again.
+func rereadWhy(ctx context.Context, found, again *keycloak.OIDCClient, err error, owner, stopped string) (string, bool) {
+	switch {
+	case errors.Is(err, keycloak.ErrNotFound):
+		return clientChangedWhy, false
+	case err != nil:
+		return "cannot read the lsn-operator client: " + keycloakText(ctx, err), false
+	case again.ID != found.ID || !again.Managed() || again.Owner() != owner && again.Owner() != keycloak.LegacyOwner:
+		return clientChangedWhy, false
+	case again.Stopped():
+		return stopped, true
+	}
+	return "", false
+}
+
+// clientChangedWhy is the reason of a pass whose second read finds another client, or none (rereadWhy).
+const clientChangedWhy = "the lsn-operator client changed during the pass, so the operator wrote nothing to it: the next pass " +
+	"reads it again"
 
 // bootstrapWant is the client that a bootstrap sends: enabled, with its service account, tagged with its owner, and the secret of own,
 // a new one from rotate when it is set (W), which own then holds.
@@ -2389,7 +2447,7 @@ func untaggedGate(t bootstrapTarget) string {
 	}
 	keep := ""
 	if t.creds != nil && t.creds.Annotations[annotationLegacyPending] != "" {
-		keep = "keep the mark, "
+		keep = keepTheMark
 	}
 	return "if no person or other platform may use it: on a Keycloak that the operator runs, while another platform may log in " +
 		"with a tagged " + identity.LegacyOperatorClientID + " here, or you cannot tell: " + keep + "keep it and give the operator " +

@@ -293,8 +293,11 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 			"of the admins (client `admin-cli`: `kcadm.sh get events -r master -q client=admin-cli --fields " +
 			"type,clientId,userId,time --config <path>`) instead.",
 		"wait for that pass (about a minute)",
+		// Adapted (S-3 of lsn-main's verdict on 55de9219): under E a disabled client gets no write, and a bootstrap sends a new secret.
 		"Without the delete, the refusal holds even if an admin comes back only for a platform on its own client, while that " +
-			"client stays enabled and in place and its record holds",
+			"client stays in place and its record holds (as in To rotate above: a new endpoint, Keycloak resource or database, or a " +
+			"client deleted while an admin works, is a bootstrap, which stores a new random secret in the Secret and sends it; a " +
+			"disabled client gets no write)",
 		"a platform still on `v0.5` waits for a person as long as `lsn-operator` stays in place and refuses these credentials " +
 			"(its secret regenerated, its service-account user or the client disabled); a deleted `lsn-operator`, or a new " +
 			"endpoint on another Keycloak, lets it move once an admin works.",
@@ -411,10 +414,13 @@ func TestNoSecretReadPrintsItsValues(t *testing.T) {
 
 // TestARefusedClientHoldsTheWholeRuleOfItsKeep (F4 of lsn-main's verdict on 11809675, condition 3 of its ruling on the managed
 // pointer): the reason of a refused pass on a Keycloak that the operator runs points to identity.md, A refused client, which holds
-// the whole rule of the keep, word for word. Re-pinned (E of lsn-main's ruling M3 on 6270e979, its sentence).
+// the whole rule of the keep, word for word. Re-pinned (E of lsn-main's ruling M3 on 6270e979, its sentence; S-4 of its verdict on
+// 55de9219, its words: regenerate a leaked secret before the enable).
 func TestARefusedClientHoldsTheWholeRuleOfItsKeep(t *testing.T) {
 	const keep = "If you did not delete or disable that client, ask who did: if it may be a revocation, or you cannot tell, keep it as " +
-		"it is, tell the owner and stop there; if it was disabled, the operator never enables it: only its owner does, in Keycloak; if " +
+		"it is, tell the owner and stop there; if it was disabled, the operator never enables it: only its owner does, in Keycloak (if " +
+		"the revocation was for a leaked secret, regenerate it in Keycloak before you enable the client, never a read of it, then the " +
+		"way out); if " +
 		"it was deleted, an admin that the operator holds makes it again, with a new secret, when Keycloak answers (to keep it out, " +
 		"disable it instead): take it out first (on a Keycloak that the operator runs: as in step d of **The step of `v0.5` on a former Keycloak**; on an external " +
 		"one: delete this platform's Secret `<adminSecretRef>`, dry run first; if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound); if it cannot be taken out (an initial admin that you may not " +
