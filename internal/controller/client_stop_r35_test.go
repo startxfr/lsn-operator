@@ -471,3 +471,83 @@ func TestR35TheSecondReadIsTheSameFindClient(t *testing.T) {
 		t.Errorf("err %v, %d reads, %d writes, why %.160q", err, n, x.writes(), why)
 	}
 }
+
+// TestR35TheRecordedPassAsksNothingThatRunsTheStep (the condition of lsn-main's ruling on the anchor of r33CheckA): on an external
+// Keycloak with the mark of this target, a client recorded as refused (disabled or deleted), a tagged lsn-operator of v0.5 there, and
+// the admin of adminSecretRef missing. The first refused pass asks to read A refused client before the restore of that admin, before
+// F1's lever (r33RecordedHead keeps F4's take-out as the anchor; accepted by lsn-main and lsn-security for those texts only). That
+// order is harmless while the client stays refused:
+//   - (a) the client still refused, once the reader restores the admin, the next passes write nothing to Keycloak and run no step:
+//     lsn-operator stays;
+//   - (b) once the Secret of the client is deleted (the way out), the mark is gone, and neither that pass nor the next runs the step;
+//   - (c) the designed flow, pinned so that "no step after a restore" is never read as general: once the client works again (its
+//     owner enables it) with the admin restored, the record is cleared and the step of the mark runs with that admin. Only F1's lever
+//     in identity.md, A refused client, stands before it.
+func TestR35TheRecordedPassAsksNothingThatRunsTheStep(t *testing.T) {
+	ctx := context.Background()
+	for _, stop := range []string{"disabled", "deleted"} {
+		x := r34m3New(t, r34m3World{external: true, stop: stop,
+			ann: map[string]string{annotationBootstrapped: "<marker>", annotationLegacyPending: "<marker>"}})
+		r35Legacy(t, x.f)
+		legacyThere := func() bool { return x.f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil }
+		admin := &corev1.Secret{}
+		if err := x.c.Get(ctx, client.ObjectKey{Namespace: x.sp.Spec.Namespace, Name: x.target.adminSecret}, admin); err != nil {
+			t.Fatal(err)
+		}
+		if err := x.c.Delete(ctx, admin.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		why, _, err := x.pass(t)
+		if err != nil || !strings.Contains(why, r33RecordedHead) || !strings.Contains(why, "before you restore the admin") {
+			t.Fatalf("%s: pass 1 is not the recorded text that asks for the restore: err %v, why %q", stop, err, why)
+		}
+		// (a) The reader restores the admin of adminSecretRef; the client stays refused.
+		if err := x.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: admin.Namespace, Name: admin.Name},
+			Data: admin.Data}); err != nil {
+			t.Fatal(err)
+		}
+		for pass := 2; pass <= 3; pass++ {
+			why, _, err := x.pass(t)
+			if err != nil || x.writes() != 0 || !legacyThere() || !strings.Contains(why, refusedGateWhy) {
+				t.Errorf("%s, (a) pass %d after the restore: err %v, %d writes, lsn-operator there %v, why %.160q", stop, pass, err,
+					x.writes(), legacyThere(), why)
+			}
+		}
+		// (b) The way out: the delete of the Secret of the client drops the mark.
+		if err := x.c.Delete(ctx, x.creds(t)); err != nil {
+			t.Fatal(err)
+		}
+		for pass := 4; pass <= 5; pass++ {
+			why, note, err := x.pass(t)
+			if err != nil || !legacyThere() || x.creds(t).Annotations[annotationLegacyPending] != "" {
+				t.Errorf("%s, (b) pass %d after the way out: err %v, lsn-operator there %v, mark %q, why %.120q, note %.120q", stop,
+					pass, err, legacyThere(), x.creds(t).Annotations[annotationLegacyPending], why, note)
+			}
+		}
+	}
+	// (c) The admin restored and the client enabled again by its owner: the record is cleared, and the step of the mark runs.
+	x := r34m3New(t, r34m3World{external: true, stop: "disabled",
+		ann: map[string]string{annotationBootstrapped: "<marker>", annotationLegacyPending: "<marker>"}})
+	r35Legacy(t, x.f)
+	admin := &corev1.Secret{}
+	if err := x.c.Get(ctx, client.ObjectKey{Namespace: x.sp.Spec.Namespace, Name: x.target.adminSecret}, admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.c.Delete(ctx, admin.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if why, _, err := x.pass(t); err != nil || !strings.Contains(why, r33RecordedHead) {
+		t.Fatalf("(c) pass 1: err %v, why %q", err, why)
+	}
+	if err := x.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: admin.Namespace, Name: admin.Name},
+		Data: admin.Data}); err != nil {
+		t.Fatal(err)
+	}
+	r35SetBack(t, x.f)
+	why, note, err := x.pass(t)
+	gone := x.f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil
+	if err != nil || !gone || x.creds(t).Annotations[annotationClientRefused] != "" {
+		t.Errorf("(c) the client works again and the admin is back: err %v, lsn-operator deleted %v, record %q, why %.160q, note %.160q",
+			err, gone, x.creds(t).Annotations[annotationClientRefused], why, note)
+	}
+}
