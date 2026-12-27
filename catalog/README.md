@@ -41,10 +41,28 @@ After the tag, the release workflow pushes the operator image and takes its dige
 manager image by that digest (`make check-bundle-digests` refuses a tag in the CSV: the Deployment,
 `relatedImages` and `containerImage`), and pushes it. It then takes the digest that the registry gave to the
 bundle it pushed, and writes `dist/semver-pinned.yaml` with `hack/pin-bundles.sh`, which replaces the one tag
-line of the template by that digest and stops on any other bundle that is named by a tag. It runs
-`make catalog-render` on the copy (which pulls the bundle images and runs `opm validate`), stops if a bundle of
-the rendered catalog is named by a tag, then builds and pushes the catalog image. A tag can be moved and a digest
-cannot, and `oc-mirror` needs the digests.
+line of the template by that digest and stops on any other bundle that is named by a tag. It then
+builds the catalog image from the copy, in this order:
+
+1. `make catalog-render` renders the catalog (it starts from an empty `dist/catalog`, pulls the bundle images and runs
+   `opm validate`), and the step stops if `dist/catalog` is not exactly one regular file `lsn-operator/catalog.yaml` in a real
+   folder (a symbolic link, in `dist` or in `dist/catalog`, or any other file stops it): the image takes `dist/` at the build;
+2. `make catalog-build -o catalog-render` builds the image, which holds the whole of `dist/catalog` (the render is not made
+   again, so what was checked is what is built);
+3. the step stops if a bundle of the rendered catalog is named by a tag, and checks the files of `dist/catalog` again;
+4. `hack/catalog-effect-check.sh` reads what `opm` rendered, not what the template says: one bundle per version, by digest,
+   none above this version, exactly one of this version and it is the digest that the job pushed, one head per channel and
+   it is this version, no bundle outside a channel, every `# vV` comment of the pinned copy is the version that `opm` read;
+   it stops on a layout that it does not know;
+5. the files of `dist/catalog` are checked a third time, and only then `make catalog-push`.
+
+Before all of this, the check of the release-prep commit stops if a file of `dist/` is tracked by git.
+
+A tag can be moved and a digest cannot, and `oc-mirror` needs the digests.
+
+On a release branch (lsn-operator ADR-0032) the release-prep commit of a patch after the first also replaces the tag line
+of the patch before it by its digest, with the signature checked as in step 3 of the release-prep commit above, because `hack/pin-bundles.sh` stops on any
+other tag; the workflow checks that the template differs from the fork point by exactly these added lines.
 
 ## Local check
 

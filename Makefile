@@ -548,6 +548,7 @@ CATALOG_IMG ?= $(IMAGE_TAG_BASE)-catalog:v$(VERSION)
 
 .PHONY: catalog-render
 catalog-render: opm ## Render the file-based catalog from CATALOG_TEMPLATE into dist/catalog, then validate it.
+	rm -rf dist/catalog
 	mkdir -p dist/catalog/lsn-operator
 	$(OPM) alpha render-template semver $(OPM_RENDER_FLAGS) -o yaml $(CATALOG_TEMPLATE) > dist/catalog/lsn-operator/catalog.yaml
 	$(OPM) validate dist/catalog

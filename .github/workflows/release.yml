@@ -16,8 +16,8 @@ concurrency:
 # bundle and catalog images on quay.io/${QUAY_NAMESPACE} (linux/amd64), signed with cosign
 # keyless and attested with an SPDX SBOM, then the GitHub Release. A tag with a pre-release
 # part (v0.2.0-rc.1) gives a GitHub pre-release. Nothing is published when the tagged commit
-# is not on main, or when the tagged code reaches a known vulnerability: a new advisory may
-# have appeared since the branch run.
+# is neither on main nor a plain patch vX.Y.Z on release/X.Y (ADR-0032), or when the tagged
+# code reaches a known vulnerability: a new advisory may have appeared since the branch run.
 jobs:
   govulncheck:
     name: Reachable vulnerabilities
@@ -38,14 +38,144 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
 
+  # The same check as the first step of the release job, before the approval of its environment: this job has no environment, no secret and
+  # a read-only token, so the commits of a patch (the job summary) are read before the approval, not after (ADR-0032). It does not decide:
+  # the step of the release job does, on the checkout of that job.
+  guard:
+    name: Check the tagged commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false # the token of the job stays out of .git/config
+          fetch-depth: 0 # the history of main, devel and the release branches, and every tag
+
+      - name: Check that the tagged commit may be released (before the approval)
+        run: |
+          export LC_ALL=C
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          main=refs/remotes/origin/main
+          devel=refs/remotes/origin/devel
+          tag="$GITHUB_REF_NAME"
+          sha="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" || die "the commit ${GITHUB_SHA} of the run is not in the clone"
+          [[ "$(git rev-parse HEAD)" == "$sha" ]] || die "the checkout (HEAD) is not the tagged commit ${sha}"
+          git show-ref --verify -q "$main" || die "origin/main is unknown: the clone is incomplete"
+
+          # Route 1, unchanged: an ancestor of main. Status 1 means "not an ancestor"; any other status is an error.
+          # Full names everywhere: a tag called origin/main must not stand for the branch.
+          rc=0
+          git merge-base --is-ancestor "$sha" "$main" || rc=$?
+          case "$rc" in
+            0) echo "route: main"; echo "RELEASE_ROUTE=main" >> "$GITHUB_ENV"; exit 0 ;;
+            1) ;;
+            *) die "git merge-base failed (status ${rc}): origin/main is unknown or the clone is incomplete" ;;
+          esac
+
+          # Route 2: a plain patch on release/X.Y. Numbers of 9 digits at most, so that the arithmetic below cannot wrap.
+          re='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.([1-9][0-9]{0,8})$'
+          [[ "$tag" =~ $re ]] \
+            || die "${tag} (${sha}) is not an ancestor of main, and only a plain vX.Y.Z tag with Z of 1 or more may be released from a release branch: promote main before you tag"
+          x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"; z="${BASH_REMATCH[3]}"
+          branch="refs/remotes/origin/release/${x}.${y}"
+          git show-ref --verify -q "$branch" \
+            || die "${tag} is not on main and the branch release/${x}.${y} does not exist on origin"
+          rc=0
+          git merge-base --is-ancestor "$sha" "$branch" || rc=$?
+          [[ "$rc" -eq 0 ]] || die "${tag} (${sha}) is not an ancestor of release/${x}.${y} (git status ${rc})"
+
+          # The line is unbroken: the tag before it exists and is an ancestor, and no later patch tag exists.
+          prev="v${x}.${y}.$((z - 1))"
+          git show-ref --verify -q "refs/tags/${prev}" || die "the tag ${prev} does not exist: a patch follows the one before it"
+          rc=0
+          git merge-base --is-ancestor "refs/tags/${prev}^{commit}" "$sha" || rc=$?
+          [[ "$rc" -eq 0 ]] || die "${prev} is not an ancestor of ${tag} (git status ${rc})"
+          tags="$(git tag --list "v${x}.${y}.*")" || die "cannot list the tags of the line v${x}.${y}"
+          while read -r other; do
+            [[ "$other" =~ ^v${x}\.${y}\.([0-9]+)$ ]] || continue
+            num="${BASH_REMATCH[1]}"
+            [[ "$num" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "the tag ${other} is not a plain patch tag of the line (a leading zero or more than 9 digits)"
+            (( num > z )) && die "the tag ${other} exists and is later than ${tag}"
+          done <<< "$tags"
+          # No tag of a later line (a later minor or a later major) in the history of the commit.
+          merged="$(git tag --merged "$sha" --list 'v*')" || die "cannot list the tags of the history of ${tag}"
+          tre='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-|$)'
+          while read -r t; do
+            [[ -n "$t" ]] || continue
+            [[ "$t" =~ $tre ]] || die "the tag ${t} is in the history and is not a version tag vX.Y.Z or vX.Y.Z-pre: stopped"
+            if (( BASH_REMATCH[1] > x || (BASH_REMATCH[1] == x && BASH_REMATCH[2] > y) )); then
+              die "the history of ${tag} holds ${t}, of a later line than v${x}.${y}"
+            fi
+          done <<< "$merged"
+
+          # The branch holds a few cherry-picks, and nothing that main or devel has: no merge, no commit of devel.
+          git show-ref --verify -q "$devel" || die "origin/devel is unknown: the clone is incomplete"
+          merges="$(git rev-list --merges --count "${main}..${sha}")" || die "cannot count the merge commits of ${tag}"
+          total="$(git rev-list --count "${main}..${sha}")" || die "cannot count the commits of ${tag}"
+          fresh="$(git rev-list --count "${main}..${sha}" --not "$devel")" || die "cannot count the commits of ${tag} that devel has"
+          log="$(git log --format='%h %s' "${main}..${sha}")" || die "cannot list the commits of ${tag}"
+          (( ${#log} <= 65536 )) || die "the commit list of ${tag} is ${#log} bytes, over the limit of 65536"
+          {
+            echo "### ${tag}: ${total} commit(s) that main does not have (route: release/${x}.${y})"
+            echo
+            echo '~~~~~~~~'
+            printf '%s\n' "${log//$'\r'/ }"
+            echo '~~~~~~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$merges" -eq 0 ]] || die "the commits of ${tag} that main does not have include ${merges} merge commit(s)"
+          [[ "$fresh" -eq "$total" ]] || die "$((total - fresh)) commit(s) of ${tag} are already on devel: a release branch holds cherry-picks, not the history of devel"
+          [[ "$total" -le 10 ]] || die "${tag} has ${total} commits that main does not have (at most 10): read them in the job summary"
+
+          # The catalog template: the fork point (the commit of main that the branch leaves) holds the patches up to f; the branch adds, as added
+          # lines only, the bundle of this version by tag, once, and one digest line for each patch n from f+1 to Z-1 (the earlier patches of the
+          # branch, whose tags exist and are ancestors). hack/pin-bundles.sh stops on any other tag. Nothing removed or changed.
+          test -n "$QUAY_NAMESPACE" || die "repository variable QUAY_NAMESPACE is not set"
+          template=catalog/semver-template.yaml
+          fork="$(git merge-base "$main" "$sha")" || die "cannot find the commit of main that ${tag} leaves"
+          f=-1
+          fork_tags="$(git tag --merged "$fork" --list 'v*')" || die "cannot list the tags of the fork point ${fork}"
+          while read -r t; do
+            [[ -n "$t" ]] || continue
+            [[ "$t" =~ $tre ]] || die "the tag ${t} is in the history and is not a version tag vX.Y.Z or vX.Y.Z-pre: stopped"
+            if [[ "${BASH_REMATCH[1]}" == "$x" && "${BASH_REMATCH[2]}" == "$y" && -z "${BASH_REMATCH[4]}" ]] && (( BASH_REMATCH[3] > f )); then
+              f="${BASH_REMATCH[3]}"
+            fi
+          done <<< "$fork_tags"
+          (( f >= 0 && f < z )) || die "the fork point ${fork} holds no plain tag v${x}.${y}.<patch> below ${tag}"
+          counts="$(git diff --numstat "$fork" "$sha" -- "$template")" || die "cannot compare ${template} with the fork point ${fork}"
+          read -r nadd ndel _ <<< "$counts"
+          [[ "$ndel" == 0 ]] || die "${template} has lines removed or changed since the fork point ${fork}: only added lines are accepted"
+          [[ "$nadd" == "$(( z - f ))" ]] \
+            || die "${template} adds ${nadd:-no} line(s) since the fork point ${fork}; expected $(( z - f )): the bundle of ${tag} by tag and one digest per patch from v${x}.${y}.$(( f + 1 ))"
+          diff="$(git diff -U0 "$fork" "$sha" -- "$template")" || die "cannot read the changes of ${template}"
+          added="$(awk '/^@@/ { h = 1; next } h && /^[+]/' <<< "$diff")" || die "cannot read the added lines of ${template}"
+          bundle="quay.io/${QUAY_NAMESPACE}/lsn-operator-bundle"
+          [[ "$(grep -cxF -- "+  - Image: ${bundle}:${tag}" <<< "$added")" == 1 ]] || die "${template} must add the bundle of ${tag} by tag, once"
+          for (( n = f + 1; n < z; n++ )); do
+            p="v${x}.${y}.${n}"
+            git show-ref --verify -q "refs/tags/${p}" || die "the tag ${p} does not exist"
+            git merge-base --is-ancestor "refs/tags/${p}^{commit}" "$sha" || die "${p} is not an ancestor of ${tag}"
+            [[ "$(grep -cE -- "^\+  - Image: ${bundle//./\\.}@sha256:[0-9a-f]{64} # v${x}\.${y}\.${n}\$" <<< "$added")" == 1 ]] \
+              || die "${template} must pin ${p} by digest, once"
+          done
+          echo "route: release/${x}.${y}"
+          echo "RELEASE_ROUTE=branch" >> "$GITHUB_ENV"
+
   release:
     name: Publish ${{ github.ref_name }}
-    needs: govulncheck
+    needs: [govulncheck, guard]
     # The environment holds the Quay robot of the operator images and a deployment rule for v* tags
     # (WP-0012, the user's steps). Without it GitHub creates an empty one and the repository secrets
     # still work.
     environment: release
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: write # GitHub Release
       id-token: write # cosign keyless signing
@@ -59,15 +189,122 @@ jobs:
           persist-credentials: false # the token of the job stays out of .git/config
           fetch-depth: 0 # the history of main, for the check below
 
-      # A release is signed and cannot be undone: only a commit that was promoted to main
-      # is released (lsn-startx-context ADR-0027, rule 5). This catches a mistake, not an attack:
-      # the workflow that runs is the one of the tagged commit, so who can push a tag can tag a
-      # commit without this check. Against that, the user restricts who may create v* tags (a
-      # ruleset) and the environment of this job to v* tags (WP-0012).
-      - name: Check that the tagged commit is on main
+      # A release is signed and cannot be undone. Two routes lead to one (ADR-0032, which amends rule 5 of
+      # lsn-startx-context ADR-0027): the commit was promoted to main (a minor, a major, a release candidate, a
+      # patch while main is still on its line), or it is a plain vX.Y.Z patch (Z of 1 or more) on release/X.Y.
+      # This catches a mistake, not an attack: the workflow that runs is the one of the tagged commit, so who can push
+      # a tag can tag a commit without this check. Against that, the rulesets on v* tags and on release/* and the
+      # environment of this job (v* tags, required reviewers) hold on the server side (ADR-0032).
+      - name: Check that the tagged commit may be released
         run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not an ancestor of main: promote main before you tag"; exit 1; }
+          export LC_ALL=C
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          main=refs/remotes/origin/main
+          devel=refs/remotes/origin/devel
+          tag="$GITHUB_REF_NAME"
+          sha="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" || die "the commit ${GITHUB_SHA} of the run is not in the clone"
+          [[ "$(git rev-parse HEAD)" == "$sha" ]] || die "the checkout (HEAD) is not the tagged commit ${sha}"
+          git show-ref --verify -q "$main" || die "origin/main is unknown: the clone is incomplete"
+
+          # Route 1, unchanged: an ancestor of main. Status 1 means "not an ancestor"; any other status is an error.
+          # Full names everywhere: a tag called origin/main must not stand for the branch.
+          rc=0
+          git merge-base --is-ancestor "$sha" "$main" || rc=$?
+          case "$rc" in
+            0) echo "route: main"; echo "RELEASE_ROUTE=main" >> "$GITHUB_ENV"; exit 0 ;;
+            1) ;;
+            *) die "git merge-base failed (status ${rc}): origin/main is unknown or the clone is incomplete" ;;
+          esac
+
+          # Route 2: a plain patch on release/X.Y. Numbers of 9 digits at most, so that the arithmetic below cannot wrap.
+          re='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.([1-9][0-9]{0,8})$'
+          [[ "$tag" =~ $re ]] \
+            || die "${tag} (${sha}) is not an ancestor of main, and only a plain vX.Y.Z tag with Z of 1 or more may be released from a release branch: promote main before you tag"
+          x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"; z="${BASH_REMATCH[3]}"
+          branch="refs/remotes/origin/release/${x}.${y}"
+          git show-ref --verify -q "$branch" \
+            || die "${tag} is not on main and the branch release/${x}.${y} does not exist on origin"
+          rc=0
+          git merge-base --is-ancestor "$sha" "$branch" || rc=$?
+          [[ "$rc" -eq 0 ]] || die "${tag} (${sha}) is not an ancestor of release/${x}.${y} (git status ${rc})"
+
+          # The line is unbroken: the tag before it exists and is an ancestor, and no later patch tag exists.
+          prev="v${x}.${y}.$((z - 1))"
+          git show-ref --verify -q "refs/tags/${prev}" || die "the tag ${prev} does not exist: a patch follows the one before it"
+          rc=0
+          git merge-base --is-ancestor "refs/tags/${prev}^{commit}" "$sha" || rc=$?
+          [[ "$rc" -eq 0 ]] || die "${prev} is not an ancestor of ${tag} (git status ${rc})"
+          tags="$(git tag --list "v${x}.${y}.*")" || die "cannot list the tags of the line v${x}.${y}"
+          while read -r other; do
+            [[ "$other" =~ ^v${x}\.${y}\.([0-9]+)$ ]] || continue
+            num="${BASH_REMATCH[1]}"
+            [[ "$num" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "the tag ${other} is not a plain patch tag of the line (a leading zero or more than 9 digits)"
+            (( num > z )) && die "the tag ${other} exists and is later than ${tag}"
+          done <<< "$tags"
+          # No tag of a later line (a later minor or a later major) in the history of the commit.
+          merged="$(git tag --merged "$sha" --list 'v*')" || die "cannot list the tags of the history of ${tag}"
+          tre='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-|$)'
+          while read -r t; do
+            [[ -n "$t" ]] || continue
+            [[ "$t" =~ $tre ]] || die "the tag ${t} is in the history and is not a version tag vX.Y.Z or vX.Y.Z-pre: stopped"
+            if (( BASH_REMATCH[1] > x || (BASH_REMATCH[1] == x && BASH_REMATCH[2] > y) )); then
+              die "the history of ${tag} holds ${t}, of a later line than v${x}.${y}"
+            fi
+          done <<< "$merged"
+
+          # The branch holds a few cherry-picks, and nothing that main or devel has: no merge, no commit of devel.
+          git show-ref --verify -q "$devel" || die "origin/devel is unknown: the clone is incomplete"
+          merges="$(git rev-list --merges --count "${main}..${sha}")" || die "cannot count the merge commits of ${tag}"
+          total="$(git rev-list --count "${main}..${sha}")" || die "cannot count the commits of ${tag}"
+          fresh="$(git rev-list --count "${main}..${sha}" --not "$devel")" || die "cannot count the commits of ${tag} that devel has"
+          log="$(git log --format='%h %s' "${main}..${sha}")" || die "cannot list the commits of ${tag}"
+          (( ${#log} <= 65536 )) || die "the commit list of ${tag} is ${#log} bytes, over the limit of 65536"
+          {
+            echo "### ${tag}: ${total} commit(s) that main does not have (route: release/${x}.${y})"
+            echo
+            echo '~~~~~~~~'
+            printf '%s\n' "${log//$'\r'/ }"
+            echo '~~~~~~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$merges" -eq 0 ]] || die "the commits of ${tag} that main does not have include ${merges} merge commit(s)"
+          [[ "$fresh" -eq "$total" ]] || die "$((total - fresh)) commit(s) of ${tag} are already on devel: a release branch holds cherry-picks, not the history of devel"
+          [[ "$total" -le 10 ]] || die "${tag} has ${total} commits that main does not have (at most 10): read them in the job summary"
+
+          # The catalog template: the fork point (the commit of main that the branch leaves) holds the patches up to f; the branch adds, as added
+          # lines only, the bundle of this version by tag, once, and one digest line for each patch n from f+1 to Z-1 (the earlier patches of the
+          # branch, whose tags exist and are ancestors). hack/pin-bundles.sh stops on any other tag. Nothing removed or changed.
+          test -n "$QUAY_NAMESPACE" || die "repository variable QUAY_NAMESPACE is not set"
+          template=catalog/semver-template.yaml
+          fork="$(git merge-base "$main" "$sha")" || die "cannot find the commit of main that ${tag} leaves"
+          f=-1
+          fork_tags="$(git tag --merged "$fork" --list 'v*')" || die "cannot list the tags of the fork point ${fork}"
+          while read -r t; do
+            [[ -n "$t" ]] || continue
+            [[ "$t" =~ $tre ]] || die "the tag ${t} is in the history and is not a version tag vX.Y.Z or vX.Y.Z-pre: stopped"
+            if [[ "${BASH_REMATCH[1]}" == "$x" && "${BASH_REMATCH[2]}" == "$y" && -z "${BASH_REMATCH[4]}" ]] && (( BASH_REMATCH[3] > f )); then
+              f="${BASH_REMATCH[3]}"
+            fi
+          done <<< "$fork_tags"
+          (( f >= 0 && f < z )) || die "the fork point ${fork} holds no plain tag v${x}.${y}.<patch> below ${tag}"
+          counts="$(git diff --numstat "$fork" "$sha" -- "$template")" || die "cannot compare ${template} with the fork point ${fork}"
+          read -r nadd ndel _ <<< "$counts"
+          [[ "$ndel" == 0 ]] || die "${template} has lines removed or changed since the fork point ${fork}: only added lines are accepted"
+          [[ "$nadd" == "$(( z - f ))" ]] \
+            || die "${template} adds ${nadd:-no} line(s) since the fork point ${fork}; expected $(( z - f )): the bundle of ${tag} by tag and one digest per patch from v${x}.${y}.$(( f + 1 ))"
+          diff="$(git diff -U0 "$fork" "$sha" -- "$template")" || die "cannot read the changes of ${template}"
+          added="$(awk '/^@@/ { h = 1; next } h && /^[+]/' <<< "$diff")" || die "cannot read the added lines of ${template}"
+          bundle="quay.io/${QUAY_NAMESPACE}/lsn-operator-bundle"
+          [[ "$(grep -cxF -- "+  - Image: ${bundle}:${tag}" <<< "$added")" == 1 ]] || die "${template} must add the bundle of ${tag} by tag, once"
+          for (( n = f + 1; n < z; n++ )); do
+            p="v${x}.${y}.${n}"
+            git show-ref --verify -q "refs/tags/${p}" || die "the tag ${p} does not exist"
+            git merge-base --is-ancestor "refs/tags/${p}^{commit}" "$sha" || die "${p} is not an ancestor of ${tag}"
+            [[ "$(grep -cE -- "^\+  - Image: ${bundle//./\\.}@sha256:[0-9a-f]{64} # v${x}\.${y}\.${n}\$" <<< "$added")" == 1 ]] \
+              || die "${template} must pin ${p} by digest, once"
+          done
+          echo "route: release/${x}.${y}"
+          echo "RELEASE_ROUTE=branch" >> "$GITHUB_ENV"
 
       # Same rules as the pre-commit hook of the workspace (lsn-startx-context ADR-0018).
       - name: Scan the tagged tree for secrets
@@ -88,6 +325,9 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           base="quay.io/${QUAY_NAMESPACE}/lsn-operator"
           test -n "$QUAY_NAMESPACE" || { echo "::error::repository variable QUAY_NAMESPACE is not set"; exit 1; }
+          tracked="$(git ls-files -- dist)" || { echo "::error::cannot list the tracked files under dist"; exit 1; }
+          [[ -z "$tracked" ]] \
+            || { echo "::error::a file of dist/ is tracked by git: the release writes there and builds an image from it"; exit 1; }
           grep -qx "VERSION ?= ${version}" Makefile \
             || { echo "::error::Makefile VERSION is not ${version}"; exit 1; }
           grep -q "^## \[${version}\]" CHANGELOG.md \
@@ -121,6 +361,43 @@ jobs:
           username: ${{ vars.QUAY_USERNAME }}
           password: ${{ secrets.QUAY_PASSWORD }}
 
+      # The tag is read again from the server: it must still point at the commit that was checked (a tag that moved
+      # after the job started is not released). Only a peeled or plain tag line that equals the commit lets the job go on.
+      - name: Check that the tag still points at the tagged commit (after the login)
+        run: |
+          export LC_ALL=C
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          sha="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" || die "the commit ${GITHUB_SHA} of the run is not in the clone"
+          out="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" "refs/tags/${GITHUB_REF_NAME}^{}")" || die "cannot read the tag ${GITHUB_REF_NAME} on origin"
+          remote="$(awk -v r="refs/tags/${GITHUB_REF_NAME}^{}" '$2 == r { print $1 }' <<< "$out")"
+          [[ -n "$remote" ]] || remote="$(awk -v r="refs/tags/${GITHUB_REF_NAME}" '$2 == r { print $1 }' <<< "$out")"
+          [[ "$remote" == "$sha" ]] || die "the tag ${GITHUB_REF_NAME} on origin is ${remote:-missing}, not the tagged commit ${sha}"
+
+      # Nothing of this version exists yet. Only "not found" lets the job go on; any other answer of gh or of the
+      # registry stops it. A half-run that failed is fixed by a new patch version, never by a re-run: the images and the
+      # signatures of a tag are immutable.
+      - name: Check that nothing of this version is published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export LC_ALL=C
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          rc=0
+          out="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" 2>&1 > /dev/null)" || rc=$?
+          [[ "$rc" -ne 0 ]] || die "a GitHub Release ${GITHUB_REF_NAME} exists: use a new version"
+          [[ "$rc" -eq 1 ]] || die "gh failed with the status ${rc}, which is not an answer 'not found': ${out}"
+          [[ "$out" == 'gh: Not Found (HTTP 404)' ]] || die "cannot tell whether the GitHub Release ${GITHUB_REF_NAME} exists: ${out}"
+          for name in lsn-operator lsn-operator-bundle lsn-operator-catalog; do
+            image="quay.io/${QUAY_NAMESPACE}/${name}:${GITHUB_REF_NAME}"
+            rc=0
+            out="$(docker manifest inspect "$image" 2>&1 > /dev/null)" || rc=$?
+            [[ "$rc" -ne 0 ]] || die "${image} exists: use a new version"
+            [[ "$rc" -eq 1 ]] || die "docker failed with the status ${rc}, which is not an answer 'not found': ${out}"
+            [[ "$out" == "no such manifest: ${image}" ]] || die "cannot tell whether ${image} exists: ${out}"
+          done
+
       - name: Build and push the operator image
         run: make docker-build docker-push
 
@@ -143,10 +420,34 @@ jobs:
           bundle="$(hack/image-digest.sh "${IMAGE_TAG_BASE}-bundle:v${VERSION}")"
           mkdir -p dist
           hack/pin-bundles.sh catalog/semver-template.yaml dist/semver-pinned.yaml "v${VERSION}" "$bundle"
-          make catalog-build catalog-push CATALOG_TEMPLATE=dist/semver-pinned.yaml
+          # The image holds the whole of dist/catalog (and the check below reads one file of it): nothing else may be there, and what is there
+          # is what the check reads (no symbolic link in dist or dist/catalog, a real folder, a regular file). It is checked after the render
+          # and before the image is built, before the effect check, and again right before the push (ADR-0032).
+          check_catalog_files() {
+            local links extra
+            safe() { printf '%s' "$1" | tr '\000-\037\177' ' '; }
+            links="$(find dist -type l)" || { echo "::error::cannot read dist"; exit 1; }
+            if [[ -n "$links" ]]; then echo "::error::a symbolic link in dist or dist/catalog: $(safe "$links")"; exit 1; fi
+            [[ -d dist/catalog/lsn-operator && ! -L dist/catalog/lsn-operator ]] \
+              || { echo "::error::dist/catalog/lsn-operator is not a real folder"; exit 1; }
+            [[ -f dist/catalog/lsn-operator/catalog.yaml && ! -L dist/catalog/lsn-operator/catalog.yaml ]] \
+              || { echo "::error::dist/catalog/lsn-operator/catalog.yaml is not a regular file"; exit 1; }
+            extra="$(find dist/catalog -mindepth 1 ! -path dist/catalog/lsn-operator ! -path dist/catalog/lsn-operator/catalog.yaml)" \
+              || { echo "::error::cannot read dist/catalog"; exit 1; }
+            if [[ -n "$extra" ]]; then echo "::error::dist/catalog holds more than the rendered catalog: $(safe "$extra")"; exit 1; fi
+          }
+          make catalog-render CATALOG_TEMPLATE=dist/semver-pinned.yaml
+          check_catalog_files
+          make catalog-build -o catalog-render CATALOG_TEMPLATE=dist/semver-pinned.yaml
           if grep -E '^image: ' dist/catalog/lsn-operator/catalog.yaml | grep -v '@sha256:'; then
             echo "::error::the catalog names a bundle by tag"; exit 1
           fi
+          check_catalog_files
+          # What the catalog does, not what the template says: it is checked after the build and before the push, on both routes
+          # (ADR-0032). It stops on a layout that it does not know.
+          hack/catalog-effect-check.sh dist/catalog/lsn-operator/catalog.yaml dist/semver-pinned.yaml "$VERSION" "$bundle"
+          check_catalog_files
+          make catalog-push
 
       - name: Sign the images and attach their SBOMs
         run: |
@@ -175,6 +476,19 @@ jobs:
 
       - name: Write the plain manifests
         run: make build-installer
+
+      # The tag is read again from the server: it must still point at the commit that was checked (a tag that moved
+      # after the job started is not released). Only a peeled or plain tag line that equals the commit lets the job go on.
+      - name: Check that the tag still points at the tagged commit (before the GitHub Release)
+        run: |
+          export LC_ALL=C
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          sha="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" || die "the commit ${GITHUB_SHA} of the run is not in the clone"
+          out="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" "refs/tags/${GITHUB_REF_NAME}^{}")" || die "cannot read the tag ${GITHUB_REF_NAME} on origin"
+          remote="$(awk -v r="refs/tags/${GITHUB_REF_NAME}^{}" '$2 == r { print $1 }' <<< "$out")"
+          [[ -n "$remote" ]] || remote="$(awk -v r="refs/tags/${GITHUB_REF_NAME}" '$2 == r { print $1 }' <<< "$out")"
+          [[ "$remote" == "$sha" ]] || die "the tag ${GITHUB_REF_NAME} on origin is ${remote:-missing}, not the tagged commit ${sha}"
 
       - name: Create the GitHub Release
         env:
