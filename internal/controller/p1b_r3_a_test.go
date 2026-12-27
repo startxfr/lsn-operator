@@ -16,6 +16,7 @@ package controller
 //   - the comment of TestRevA3DeleteUsesThePlatformItChecked names the fix (A1'), not the old line numbers.
 //   - TestRevA3BPrimeDeleteDoesNothingOutsideTheTeamNamespace is split, for gocyclo, into revA3BPrimeRun, revA3BPrimeControl and
 //     revA3BPrimeReleased, with the same setup and the same assertions.
+//   - revA3Enrich takes no namespace (every caller gave the taken one; unparam, round 4).
 
 import (
 	"context"
@@ -109,7 +110,8 @@ func revA3Wrap(inner client.WithWatch, who string, log *[]string) client.WithWat
 // revA3Enrich gives the platform of the world a managed Keycloak (the operator manages the realms), the Secret of its operator client
 // in ns, and the OpenSearch user Secret of the Suite in ns, made by the Suite: the platform side of the delete then has work, which
 // reads a platform credential (the operator client) and logs in to Keycloak, and deletes the OpenSearch user Secret.
-func revA3Enrich(t *testing.T, w *p1bWorld, ns string) {
+func revA3Enrich(t *testing.T, w *p1bWorld) {
+	ns := p1bTaken // every caller enriches the taken namespace (unparam)
 	t.Helper()
 	ctx := context.Background()
 	sp := &lasuitev1alpha1.SuitePlatform{}
@@ -206,7 +208,7 @@ func revA3BPrimeRun(t *testing.T, x revA3BPrimeCase) revA3BPrimeResult {
 	ctx := context.Background()
 	w := newP1bWorld(t, x.c, true)
 	if !x.c.missing {
-		revA3Enrich(t, w, p1bTaken)
+		revA3Enrich(t, w)
 	}
 	s := &lasuitev1alpha1.Suite{}
 	if err := w.cl.Get(ctx, client.ObjectKeyFromObject(w.suite), s); err != nil {
@@ -405,7 +407,7 @@ func TestRevA3DeleteUsesThePlatformItChecked(t *testing.T) {
 				t.Fatal(err)
 			}
 			if managed {
-				revA3Enrich(t, w, p1bTaken)
+				revA3Enrich(t, w)
 			} else {
 				if err := w.cl.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: p1bTaken,
 					Name: infra.OpenSearchUserSecretName(revA3Team, w.suite.Name), Labels: infra.Labels(w.suite.Name)}}); err != nil {

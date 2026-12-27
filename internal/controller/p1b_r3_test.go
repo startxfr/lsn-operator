@@ -112,7 +112,7 @@ func TestP1bR3TheDeleteReadsThePlatformOnce(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			w := newP1bWorld(t, p1bOwn, true)
-			revA3Enrich(t, w, p1bTaken)
+			revA3Enrich(t, w)
 			if mode == "not enrolled" {
 				team := &corev1.Namespace{}
 				if err := w.cl.Get(ctx, client.ObjectKey{Name: "fake-team"}, team); err != nil {
