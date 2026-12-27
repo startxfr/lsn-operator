@@ -83,9 +83,18 @@ var _ = Describe("SuitePlatform controller", func() {
 		createPlatform(ctx, sp)
 		DeferCleanup(deletePlatform, sp.Name)
 	}
+	// createUnlabelled leaves the namespace as the cluster admin makes it, with no label of a platform: the specs of the labelling
+	// need it, since createPlatform labels the namespace as the first pass of the platform would (A4 of lsn-main's round-2 verdict).
+	createUnlabelled := func(sp *lasuitev1alpha1.SuitePlatform) {
+		GinkgoHelper()
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: sp.Spec.Namespace}}))).To(Succeed())
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(deletePlatform, sp.Name)
+	}
 
 	It("labels the namespace of the cluster admin, detects the platform and becomes Available", func() {
-		create(newSuitePlatform("ctl-new"))
+		createUnlabelled(newSuitePlatform("ctl-new"))
 		sp := reconcileAndGet("ctl-new")
 
 		Expect(controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer)).To(BeTrue())
@@ -603,7 +612,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(unstructured.SetNestedStringSlice(og.Object, []string{ns.Name}, "spec", "targetNamespaces")).To(Succeed())
 		Expect(k8sClient.Create(ctx, og)).To(Succeed())
 
-		create(newSuitePlatform("ctl-adopt"))
+		createUnlabelled(newSuitePlatform("ctl-adopt"))
 		sp := reconcileAndGet("ctl-adopt")
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 

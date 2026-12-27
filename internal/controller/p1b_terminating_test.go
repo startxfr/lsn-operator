@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -65,9 +66,36 @@ func TestP1bItsOwnNamespaceBeingDeletedEndsThePass(t *testing.T) {
 				note("patch", obj.GetNamespace(), obj.GetName())
 				return c.Patch(ctx, obj, patch, opts...)
 			},
+			// Every verb (A4 of lsn-main's round-2 verdict): updates, server-side applies and deletes too.
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				note("update", obj.GetNamespace(), obj.GetName())
+				return c.Update(ctx, obj, opts...)
+			},
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				namespace, ok := revAApplyNamespace(obj)
+				if !ok {
+					namespace = p1bTaken
+				}
+				note("apply", namespace, "?")
+				return c.Apply(ctx, obj, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				note("delete", obj.GetNamespace(), obj.GetName())
+				return c.Delete(ctx, obj, opts...)
+			},
+			DeleteAllOf: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption) error {
+				lo := &client.DeleteAllOfOptions{}
+				lo.ApplyOptions(opts)
+				note("deleteallof", lo.Namespace, "*")
+				return c.DeleteAllOf(ctx, obj, opts...)
+			},
 		}).Build()
 		called := false
-		r := &SuitePlatformReconciler{Client: cl, APIReader: cl, Scheme: scheme, Providers: allProviders, Identity: p1bIdentity{t},
+		var identity platform.KeycloakChecker = p1bIdentity{t}
+		if !deleting {
+			identity = keycloakChecker{} // the control: its own namespace, where the pass goes on
+		}
+		r := &SuitePlatformReconciler{Client: cl, APIReader: cl, Scheme: scheme, Providers: allProviders, Identity: identity,
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			NewKeycloakAdmin: func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
 				called = true
@@ -78,6 +106,14 @@ func TestP1bItsOwnNamespaceBeingDeletedEndsThePass(t *testing.T) {
 		if !deleting {
 			if refused || err != nil {
 				t.Errorf("control: the pass stops in its own namespace that is not being deleted: refused %v, err %v", refused, err)
+			}
+			// The control must SEE the touches of a pass that goes on, so that a spec that sees nothing cannot pass.
+			touched = nil
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: sp.Name}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(touched) == 0 {
+				t.Errorf("control: a pass in its own namespace touched nothing there: the net cannot see a touch")
 			}
 			continue
 		}

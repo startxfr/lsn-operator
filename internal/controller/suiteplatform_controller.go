@@ -271,6 +271,13 @@ var conflictClears = []string{lasuitev1alpha1.ConditionIdentityReady, lasuitev1a
 	lasuitev1alpha1.ConditionKeycloakRouteAnswers, lasuitev1alpha1.ConditionHTTPCloseBlocked,
 	lasuitev1alpha1.ConditionBackupKeyUnverified}
 
+// clearOnConflict removes the conditions of conflictClears from a platform whose namespace is another's.
+func clearOnConflict(sp *lasuitev1alpha1.SuitePlatform) {
+	for _, t := range conflictClears {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, t)
+	}
+}
+
 // ensureNamespace checks the platform namespace and sets the conditions. The operator does not create it (ADR-0028): the
 // cluster admin does, with the RoleBinding that gives the operator the right to write there, and without them nothing is
 // done in it. It returns true when it stopped for that reason. A namespace that has the right and no label of a platform
@@ -299,9 +306,7 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 		// The pass ends here: the namespace is another platform's, so no identity, egress or provider work may read or write in it
 		// (P1 of lsn-security, pre-existing since v0.2). What an earlier pass said about the identity, its transport and its
 		// backups goes too, so that no Suite reads this platform as ready (A-F4 of the v0.11.4 review).
-		for _, t := range conflictClears {
-			meta.RemoveStatusCondition(&sp.Status.Conditions, t)
-		}
+		clearOnConflict(sp)
 		return ctrl.Result{}, true, nil
 	}
 	if !ns.DeletionTimestamp.IsZero() {
@@ -326,6 +331,9 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 	// The live label decides, not the copy that was read or patched (P1b): no identity, egress or provider work goes on in a
 	// namespace whose label does not name this platform now.
 	if reason, why := platformNamespaceVerdict(ctx, r.reader(), name, sp.Name, rolePlatform); why != "" {
+		if reason == lasuitev1alpha1.ReasonNamespaceConflict {
+			clearOnConflict(sp) // the conflict that the live re-read finds clears them too (A3 of lsn-main's round-2 verdict)
+		}
 		setState(&sp.Status.Conditions, sp.Generation, namespaceStopState(sp, reason), reason, why)
 		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, true, nil
 	}

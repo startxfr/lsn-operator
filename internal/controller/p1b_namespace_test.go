@@ -94,6 +94,8 @@ func p1bStateOf(s *lasuitev1alpha1.Suite, c p1bCase) *metav1.Condition {
 // fake-taker in the team namespace fake-team; touches lists every read, list or write of an object in the taken namespace.
 type p1bWorld struct {
 	cl      client.WithWatch
+	reader  client.WithWatch // the API reader: a client distinct from cl, which counts the reads of the taken namespace object
+	liveNS  int
 	sp      *lasuitev1alpha1.SuitePlatform
 	suite   *lasuitev1alpha1.Suite
 	creds   *corev1.Secret
@@ -209,13 +211,23 @@ func newP1bWorld(t *testing.T, c p1bCase, deleting bool) *p1bWorld {
 	}
 	w.cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&lasuitev1alpha1.SuitePlatform{}, &lasuitev1alpha1.Suite{}).WithInterceptorFuncs(funcs).Build()
+	// The API reader is a client of its own (A4 of lsn-main's round-2 verdict): a verdict that reads the cache (cl) in its place
+	// leaves liveNS at 0, which the specs check.
+	w.reader = interceptor.NewClient(w.cl, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, isNS := obj.(*corev1.Namespace); isNS && key.Name == p1bTaken {
+				w.liveNS++
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
 	return w
 }
 
 // suiteReconciler is a SuiteReconciler on the world whose every way out to an endpoint is recorded in sent: the logins to
 // PostgreSQL, Valkey, OpenSearch and S3, and Keycloak.
 func (w *p1bWorld) suiteReconciler(sent *[]string, rec events.EventRecorder) *SuiteReconciler {
-	return &SuiteReconciler{Client: w.cl, APIReader: w.cl, Scheme: w.cl.Scheme(), Access: access.Permissive(w.cl),
+	return &SuiteReconciler{Client: w.cl, APIReader: w.reader, Scheme: w.cl.Scheme(), Access: access.Permissive(w.cl),
 		Providers: allProviders, Recorder: rec,
 		PostgreSQLLogin: func(_ context.Context, tg infra.PostgreSQLTarget) error {
 			*sent = append(*sent, "postgresql "+tg.Host)
@@ -284,11 +296,16 @@ func TestP1bTheSuiteOfAConflictingPlatformStopsBeforeAnyStep(t *testing.T) {
 			if err != nil {
 				t.Errorf("the pass returned %v", err)
 			}
+			if w.liveNS == 0 && !c.conflict {
+				t.Errorf("the verdict did not read the namespace through the API reader")
+			}
 			if len(w.touches) > 0 || len(sent) > 0 || len(copied) > 0 {
 				t.Errorf("touched %v, sent %v, copied %v", w.touches, sent, copied)
 			}
 			if d := p1bStateOf(got, c); d == nil || d.Status != metav1.ConditionTrue || !strings.Contains(d.Message, p1bTaken) {
 				t.Errorf("no %s condition that names the namespace: %+v", p1bWant(c), got.Status.Conditions)
+			} else if c.labelled && c.label == "" && !strings.Contains(d.Message, "with an empty value") {
+				t.Errorf("an empty label value is not said to be empty (A5): %q", d.Message)
 			}
 			if controllerutil.ContainsFinalizer(got, lasuitev1alpha1.Finalizer) {
 				t.Errorf("a Suite that never passed the check got the finalizer")
@@ -297,9 +314,11 @@ func TestP1bTheSuiteOfAConflictingPlatformStopsBeforeAnyStep(t *testing.T) {
 	}
 }
 
-// TestP1bTheDeleteOfASuiteOfAConflictingPlatformHolds (role 1, the delete): in every case of p1bStops the delete of the Suite reads,
-// lists and writes nothing in the taken namespace, logs in nowhere, keeps the finalizer, and says what is left (a Warning event and a
-// Degraded condition). The positive control goes on and removes the finalizer.
+// TestP1bTheDeleteOfASuiteOfAConflictingPlatformHolds (role 1, the delete; design (b') of lsn-main's round-2 verdict on the v0.11.4
+// package): in every case of p1bStops the delete of the Suite reads, lists and writes nothing in the taken namespace and logs in
+// nowhere. A namespace that is not found, another platform's label (an empty value included) or NamespaceConflict on the platform
+// releases the Suite with a Warning that names what is left (valid client secrets included) and never a relabel; no label yet, or
+// a read that is forbidden or fails, holds the finalizer and says so. The positive control goes on and removes the finalizer.
 func TestP1bTheDeleteOfASuiteOfAConflictingPlatformHolds(t *testing.T) {
 	for _, c := range append(append([]p1bCase{}, p1bStops...), p1bOwn) {
 		t.Run(c.name, func(t *testing.T) {
@@ -311,31 +330,46 @@ func TestP1bTheDeleteOfASuiteOfAConflictingPlatformHolds(t *testing.T) {
 			_, err := r.Reconcile(context.Background(), req)
 			got := &lasuitev1alpha1.Suite{}
 			gerr := w.cl.Get(context.Background(), req.NamespacedName, got)
+			released := apierrors.IsNotFound(gerr) || gerr == nil && !controllerutil.ContainsFinalizer(got, lasuitev1alpha1.Finalizer)
 			if c == p1bOwn {
-				if !apierrors.IsNotFound(gerr) && controllerutil.ContainsFinalizer(got, lasuitev1alpha1.Finalizer) {
+				if !released {
 					t.Errorf("positive control: the delete in its own platform namespace kept the finalizer (err %v)", err)
 				}
 				return
 			}
-			if gerr != nil {
-				t.Fatalf("the Suite is gone: %v", gerr)
-			}
 			if len(w.touches) > 0 || len(sent) > 0 {
 				t.Errorf("touched %v, sent %v (err %v)", w.touches, sent, err)
 			}
-			if !controllerutil.ContainsFinalizer(got, lasuitev1alpha1.Finalizer) {
-				t.Errorf("the finalizer went")
+			if w.liveNS == 0 && !c.conflict {
+				t.Errorf("the verdict of the delete did not read the namespace through the API reader")
 			}
-			held := false
+			var events []string
 			for len(rec.Events) > 0 {
-				e := <-rec.Events
-				held = held || strings.Contains(e, "PlatformCleanupHeld") && strings.Contains(e, p1bTaken)
+				events = append(events, <-rec.Events)
 			}
-			if !held {
-				t.Errorf("no Warning PlatformCleanupHeld that names the namespace")
+			hold := c.readErr != nil || !c.labelled && !c.missing
+			if !hold {
+				skipped := false
+				for _, e := range events {
+					skipped = skipped || strings.Contains(e, "PlatformCleanupSkipped") && strings.Contains(e, p1bTaken) &&
+						strings.Contains(e, "secrets stay valid until someone removes them")
+					if strings.Contains(e, "carries the label of SuitePlatform") || strings.Contains(e, "relabel") {
+						t.Errorf("a message names a relabel as the way out: %q", e)
+					}
+				}
+				if !released || !skipped {
+					t.Errorf("not released with a Warning that names what is left (released %v): %q", released, events)
+				}
+				return
+			}
+			if gerr != nil || released {
+				t.Fatalf("the Suite was released while it must hold: %v", gerr)
 			}
 			if d := p1bStateOf(got, c); d == nil || d.Status != metav1.ConditionTrue || !strings.Contains(d.Message, "finalizer stays") {
 				t.Errorf("no %s condition that says what is left: %+v", p1bWant(c), got.Status.Conditions)
+			}
+			if c.readErr != nil && !strings.Contains(strings.Join(events, " "), "the operator needs get on namespaces") {
+				t.Errorf("a read that fails holds with no Warning that names the right: %q", events)
 			}
 		})
 	}
@@ -379,7 +413,7 @@ func TestP1bACNPGReferenceIntoAnotherPlatformsNamespaceWritesNothing(t *testing.
 			sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{
 				CNPGClusterRef: &lasuitev1alpha1.CNPGClusterReference{Name: "fake-pg", Namespace: p1bTaken}}
 			var sent []string
-			r := &SuitePlatformReconciler{Client: w.cl, APIReader: w.cl, Scheme: w.cl.Scheme(),
+			r := &SuitePlatformReconciler{Client: w.cl, APIReader: w.reader, Scheme: w.cl.Scheme(),
 				Providers: allProviders, Identity: p1bIdentity{t},
 				PostgreSQLLogin: func(context.Context, infra.PostgreSQLTarget) error {
 					sent = append(sent, "postgresql")
@@ -403,6 +437,9 @@ func TestP1bACNPGReferenceIntoAnotherPlatformsNamespaceWritesNothing(t *testing.
 			}
 			if err != nil {
 				t.Errorf("returned %v", err)
+			}
+			if w.liveNS == 0 {
+				t.Errorf("the verdict of the CNPG reference did not read the namespace through the API reader")
 			}
 			if len(w.touches) > 0 || len(sent) > 0 {
 				t.Errorf("touched %v, sent %v", w.touches, sent)
