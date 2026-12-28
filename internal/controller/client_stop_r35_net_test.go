@@ -407,25 +407,42 @@ func TestRevB35AChangeBetweenTheReadAndTheRotateStopsTheWrite(t *testing.T) {
 // C35-5 of lsn-security's R11): the global logger (Log of controller-runtime or of its log package), FromContext or LoggerFrom of a
 // context with no logger (context.Background, context.TODO, nil), fmt.Print*, fmt.Fprint* to os.Stdout or os.Stderr, os.Stdout and
 // os.Stderr themselves, the builtins print and println, and the packages log and klog.
+//
+// Widened (R2 of lsn-main's round 35): any call of context.Background or context.TODO outside r35ContextAllowed (a context derived
+// from one, such as context.WithCancel(context.Background()), falls back to the global logger too), and the package log/slog.
 func r35LogRule(fset *token.FileSet, af *ast.File) []string {
 	var out []string
 	at := func(n ast.Node, what string) { out = append(out, fset.Position(n.Pos()).String()+": "+what) }
 	names := r35Imports(af, at)
-	ast.Inspect(af, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.SelectorExpr:
-			if what := r35Selector(names, x); what != "" {
-				at(x, what)
-			}
-		case *ast.CallExpr:
-			if what := r35Call(names, x); what != "" {
-				at(x, what)
-			}
+	file := filepath.Base(fset.Position(af.Pos()).Filename)
+	for _, decl := range af.Decls {
+		fn := ""
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			fn = fd.Name.Name
 		}
-		return true
-	})
+		ast.Inspect(decl, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				if what := r35Selector(names, x); what != "" {
+					at(x, what)
+				}
+			case *ast.CallExpr:
+				if what := r35Call(names, x); what != "" {
+					at(x, what)
+				}
+				if r35NoLogger(names, x) && !r35ContextAllowed[file+":"+fn] {
+					at(x, "a context with no logger outside the allow-list ("+file+":"+fn+")")
+				}
+			}
+			return true
+		})
+	}
 	return out
 }
+
+// r35ContextAllowed are the functions, file:name, that may make a context with no logger: the field indexer at the setup of the app
+// reconcilers (no pass, no log), and the close of a PostgreSQL connection of a check that logs nothing.
+var r35ContextAllowed = map[string]bool{"app_reconciler.go:setup": true, "pgcheck.go:PostgreSQLLogin": true}
 
 // r35Imports maps the local name of each import of af to its path, and reports the packages log and k8s.io/klog.
 func r35Imports(af *ast.File, at func(ast.Node, string)) map[string]string {
@@ -438,7 +455,7 @@ func r35Imports(af *ast.File, at func(ast.Node, string)) map[string]string {
 			name = "controllerruntime"
 		case "k8s.io/klog/v2":
 			name = "klog"
-		case "log", "k8s.io/klog":
+		case "log", "k8s.io/klog", "log/slog":
 			at(imp, "the package "+path)
 		}
 		if imp.Name != nil {
@@ -470,8 +487,8 @@ func r35Selector(names map[string]string, x *ast.SelectorExpr) string {
 		return "fmt." + x.Sel.Name
 	case p == "k8s.io/klog/v2" || p == "k8s.io/klog":
 		return "klog." + x.Sel.Name
-	case p == "log":
-		return "log." + x.Sel.Name
+	case p == "log" || p == "log/slog":
+		return p + "." + x.Sel.Name
 	}
 	return ""
 }
@@ -524,10 +541,12 @@ func TestR35NothingWritesPastTheLoggerOfThePass(t *testing.T) {
 		"println":                 `println("fake")`,
 		"klog":                    `klog.Info("fake")`,
 		"log":                     `log.Print("fake")`,
+		"a derived context":       `logf.FromContext(context.WithoutCancel(context.Background())).Info("fake")`,
+		"slog":                    `slog.Info("fake")`,
 	}
 	for name, stmt := range controls {
 		src := "package fake\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\n\t\"k8s.io/klog/v2\"\n\tctrl \"sigs.k8s.io/controller-runtime\"\n" +
-			"\tlogf \"sigs.k8s.io/controller-runtime/pkg/log\"\n)\n\nvar _, _, _, _, _, _ = context.TODO, fmt.Sprint, log.Print, os.Exit, klog.Info, ctrl.Log\n" +
+			"\tlogf \"sigs.k8s.io/controller-runtime/pkg/log\"\n\t\"log/slog\"\n)\n\nvar _, _, _, _, _, _, _ = context.TODO, fmt.Sprint, log.Print, os.Exit, klog.Info, ctrl.Log, slog.Info\n" +
 			"var _ = logf.FromContext\n\nfunc fake() { " + stmt + " }\n"
 		fset := token.NewFileSet()
 		af, err := parser.ParseFile(fset, "fake.go", src, 0)
@@ -536,7 +555,7 @@ func TestR35NothingWritesPastTheLoggerOfThePass(t *testing.T) {
 		}
 		found := 0
 		for _, f := range r35LogRule(fset, af) {
-			if strings.HasPrefix(f, "fake.go:17:") {
+			if strings.HasPrefix(f, fmt.Sprintf("fake.go:%d:", strings.Count(src[:strings.Index(src, "func fake()")], "\n")+1)) {
 				found++
 			}
 		}
@@ -545,7 +564,7 @@ func TestR35NothingWritesPastTheLoggerOfThePass(t *testing.T) {
 		}
 	}
 	checked := 0
-	for _, dir := range []string{".", "../identity", "../keycloak", "../access"} {
+	for _, dir := range []string{".", "../identity", "../keycloak", "../access", "../infra", "../apply"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)

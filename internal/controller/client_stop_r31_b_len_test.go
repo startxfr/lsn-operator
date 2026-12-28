@@ -113,7 +113,8 @@ func revB31Pass(t *testing.T, name, ns string, w revB31World) (string, string) {
 			if a.Username == "fake-initial" {
 				e = w.initialErr
 			}
-			return revb27Admin{Admin: f, loginErr: e, findErr: w.adminFindErr, findOnly: clientID}, nil
+			return revb27Admin{Admin: r33Learn(f, ns, identity.OperatorClientSecretName(name)), loginErr: e, findErr: w.adminFindErr,
+				findOnly: clientID}, nil
 		}
 		return revb27Admin{Admin: f, loginErr: w.clientErr}, nil
 	}

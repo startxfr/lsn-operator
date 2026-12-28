@@ -412,6 +412,12 @@ var revc26GateBlocks = map[string]string{
 	"identity.md: To stop the operator, in this order: first rule out a platform of the ":  "the stop: every admin of the master realm is revoked first, so no pass can run the step",
 	"upgrading.md: - An immutable Secret of a Suite stops it (from v0.11.1): a Secret tha": "another Secret: the Secrets of a Suite",
 	"upgrading.md: - A Secret that a Suite writes or reads and does not control (made by ": "another Secret: the Secrets of a Suite",
+	// The forward-port of v0.11.4 (F2 of lsn-main's round 35, the three points of lsn-security's condition).
+	"upgrading.md: - B with spec.identity.keycloak.external and realmManagement: Managed.": "no gate needed: (1) the target is " +
+		"external, so step d does not apply; (2) the text is the one released in v0.11.4, byte-identical, which devel keeps; (3) the " +
+		"delete targets B's own client Secret, <B>-keycloak-operator-client, that the conflict left in A's namespace, after a dry " +
+		"run; if that Secret carries a mark, the delete drops it, and B, in NamespaceConflict, has no pass in that namespace, so no " +
+		"step can follow",
 }
 
 // TestRevC26EveryDeleteOfTheClientSecretInTheGuideHasTheGateOfD (Q3, RH1 in the pages): every paragraph or list item of the user guide

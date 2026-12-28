@@ -329,9 +329,10 @@ func (a r35ReadAdmin) FindClient(ctx context.Context, realm, clientID string) (*
 
 // TestR35TheSecondReadWritesNothingOnAChange (S-1 and its addendum): the client is read again after W stored the new secret. A change
 // made between the two reads, or an error of the second read, writes nothing to Keycloak: a disable, its service accounts off, public,
-// bearer-only, an unread state, a delete (NotFound), a delete and a remake (another ID), a remake by another owner or untagged, no
+// bearer-only, a delete (NotFound), a delete and a remake (another ID), a remake by another owner or untagged, no
 // answer, 401, 403. A stop gets the text of a stopped client; the Secret then keeps the new secret, not marked bootstrapped. The control:
-// with no change, the update goes to the ID of the second read.
+// with no change, the update goes to the ID of the second read. A change in place (the same ID: untagged, another owner, the owner of
+// v0.5) and an unread state at the second read only are in TestR36InPlaceChangesBetweenTheReads.
 func TestR35TheSecondReadWritesNothingOnAChange(t *testing.T) {
 	ctx := context.Background()
 	type change struct {
@@ -481,8 +482,9 @@ func TestR35TheSecondReadIsTheSameFindClient(t *testing.T) {
 //     lsn-operator stays;
 //   - (b) once the Secret of the client is deleted (the way out), the mark is gone, and neither that pass nor the next runs the step;
 //   - (c) the designed flow, pinned so that "no step after a restore" is never read as general: once the client works again (its
-//     owner enables it) with the admin restored, the record is cleared and the step of the mark runs with that admin. Only F1's lever
-//     in identity.md, A refused client, stands before it.
+//     owner enables it) with the admin restored, the record is cleared and the step of the mark runs with that admin, by design: in
+//     the recorded text the ask of the restore comes before F1's lever, and the restore, the owner's enable and the next pass run the
+//     step (the order of that text is on lsn-main's v0.12 list).
 func TestR35TheRecordedPassAsksNothingThatRunsTheStep(t *testing.T) {
 	ctx := context.Background()
 	for _, stop := range []string{"disabled", "deleted"} {

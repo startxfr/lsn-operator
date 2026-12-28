@@ -260,7 +260,7 @@ func revc29Reconcile(t *testing.T, external bool, mark string, st tag30State) st
 		Recorder: r33Rec(events.NewFakeRecorder(64))}
 	always := func() bool { return true }
 	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
-		var a keycloak.Admin = f
+		var a = r33Learn(f, "lasuite-dev", identity.OperatorClientSecretName("dev"))
 		if st.findErr != nil {
 			a = tag30FindErr{Admin: f, err: st.findErr}
 		}

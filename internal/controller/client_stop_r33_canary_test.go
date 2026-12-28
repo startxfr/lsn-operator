@@ -44,6 +44,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
@@ -179,6 +180,13 @@ func (c *r33Canary) write(verb string, obj any) {
 		}
 	}
 	if s, ok := obj.(*corev1.Secret); ok {
+		// Learned first (R2's NIT on round 35): a new value in the metadata of the Secret that holds it is seen too.
+		for k, v := range s.Data {
+			c.learn(s.Namespace, s.Name, k, string(v))
+		}
+		for k, v := range s.StringData {
+			c.learn(s.Namespace, s.Name, k, v)
+		}
 		where := verb + " Secret " + s.Namespace + "/" + s.Name
 		meta, _ := json.Marshal(s.ObjectMeta)
 		c.scan(where+" metadata", string(meta), nil)
@@ -187,12 +195,6 @@ func (c *r33Canary) write(verb string, obj any) {
 		}
 		for k, v := range s.StringData {
 			c.scan(where+" stringData "+k, v, func(canary string) bool { return c.allowedIn(canary, s.Namespace, s.Name, k) })
-		}
-		for k, v := range s.Data {
-			c.learn(s.Namespace, s.Name, k, string(v))
-		}
-		for k, v := range s.StringData {
-			c.learn(s.Namespace, s.Name, k, v)
 		}
 		return
 	}
@@ -211,16 +213,52 @@ func (c *r33Canary) maskUnstructured(u *unstructured.Unstructured) {
 	}
 	s := &corev1.Secret{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, s); err != nil {
+		c.fail("maskUnstructured: cannot read the Secret " + u.GetNamespace() + "/" + u.GetName() + ": " + err.Error())
 		return
 	}
 	c.mask(s)
 	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(s)
 	if err != nil {
+		c.fail("maskUnstructured: cannot write the Secret " + u.GetNamespace() + "/" + u.GetName() + " back: " + err.Error())
 		return
 	}
 	u.Object = obj
 	u.SetAPIVersion("v1")
 	u.SetKind("Secret")
+}
+
+// fail records a failure of the net itself as a leak, so that a harness that cannot mask fails closed (R2's NIT on round 35).
+func (c *r33Canary) fail(what string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.leaks = append(c.leaks, "the net failed: "+what)
+}
+
+// r33LearnAdmin is the admin of a harness while the canary spec runs: the secret of each client that the operator creates or updates in
+// Keycloak is learned as a canary of the Secret of the client of the platform (R2 of lsn-main's round 35: the move sends a secret that
+// it made before any Secret holds it).
+type r33LearnAdmin struct {
+	keycloak.Admin
+	c               *r33Canary
+	namespace, name string
+}
+
+func (a r33LearnAdmin) CreateClient(ctx context.Context, realm string, cl keycloak.OIDCClient) (string, error) {
+	a.c.learn(a.namespace, a.name, keyClientSecret, cl.Secret)
+	return a.Admin.CreateClient(ctx, realm, cl)
+}
+
+func (a r33LearnAdmin) UpdateClient(ctx context.Context, realm string, cl keycloak.OIDCClient) error {
+	a.c.learn(a.namespace, a.name, keyClientSecret, cl.Secret)
+	return a.Admin.UpdateClient(ctx, realm, cl)
+}
+
+// r33Learn wraps the admin of a harness in r33LearnAdmin while the canary spec runs; a no-op otherwise.
+func r33Learn(a keycloak.Admin, namespace, name string) keycloak.Admin {
+	if r33CanaryRun == nil {
+		return a
+	}
+	return r33LearnAdmin{Admin: a, c: r33CanaryRun, namespace: namespace, name: name}
 }
 
 // r33Generated is the shape of a value that the operator makes in a pass (infra.Password, a key): 20 or more letters, digits, "-" or
@@ -493,8 +531,16 @@ func TestR33NoCanaryLeavesTheReconcilers(t *testing.T) {
 		}
 	}
 	c.scan("the log of the operator", c.logs.String(), nil)
-	if len(c.source) < 10 || reached < 200 {
-		t.Errorf("the canary run reached too little: %d canaries, %d states", len(c.source), reached)
+	// C36-3 of lsn-security's round 35: W's new secret is learned from the Secret of the client of the platform on a W state.
+	wLearned := 0
+	for v, src := range c.source {
+		if !strings.HasPrefix(v, "fake-canary-") && src == "lasuite-dev/dev-keycloak-operator-client" && c.key[v] == keyClientSecret {
+			wLearned++
+		}
+	}
+	if len(c.source) < 10 || reached < 200 || wLearned == 0 {
+		t.Errorf("the canary run reached too little: %d canaries (%d learned, %d of them W's secret), %d states", len(c.source),
+			c.learned, wLearned, reached)
 	}
 	sort.Strings(c.leaks)
 	for i, l := range c.leaks {

@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -261,7 +262,7 @@ func r34World(t *testing.T, db string, det lasuitev1alpha1.PlatformType, seed fu
 		Providers: platform.StaticProviders{"cnpg": true, "opensearch-operator": true}, Recorder: r33Rec(events.NewFakeRecorder(64)),
 		Identity: revAIdentity{asked: &[]string{}},
 		NewKeycloakAdmin: func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
-			return keycloak.NewFake(), nil
+			return r33Learn(keycloak.NewFake(), "lasuite-dev", identity.OperatorClientSecretName("dev")), nil
 		},
 		PostgreSQLLogin: func(context.Context, infra.PostgreSQLTarget) error { return nil },
 		S3Inspect: func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
