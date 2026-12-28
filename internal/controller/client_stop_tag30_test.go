@@ -956,6 +956,11 @@ func TestTheTag31DocSentences(t *testing.T) {
 		"Put its new password in the Secret `<name>-keycloak-initial-admin`": 0,
 		"never write it by hand: it is the Keycloak operator's.":             1,
 		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first; then check that it stays gone: `KUBERC=off command kubectl -n <namespace> get secret <adminSecretRef> -o name` answers NotFound; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there.": 1,
+		// The short form of the line above in the S-4 sentence of A refused client (lsn-main's round 35, its choice B): pinned next to
+		// it, so that a later edit of one shows here with the other.
+		"on an external one whose step of v0.5 is still to do, first delete this platform's Secret `<adminSecretRef>` (dry run first; " +
+			"take out of there whatever makes it again; check that it stays gone) and give it back only once the owner of that " +
+			"Keycloak decides; then regenerate it in Keycloak before you enable the client": 1,
 		"Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through " +
 			"`secretKeyRef`, never on a command line.": 2,
 		// The gate in the paragraphs of invalid_request and of a bearer-only client.

@@ -368,7 +368,7 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 		"57ebae9c519fa5002153eb798928184607cebba9a46dcca9b6b67bba79678a92"},
 	{"identity.md", "A refused client, with invalid_request and bearer-only", "- **A refused client.**",
 		"First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
-		"ab86073138236c9a963c7bd1d495e46e9607eef2fb2b71851fc794289d583a56"},
+		"e25b58d5049ba8ef57b4ea317cef4bb6910c09c26ebd4b31e6b28be675051245"},
 	{"identity.md", "To rotate", "First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
 		"To stop the operator, in this order:",
 		"bc662ce444c07eb81051fe7fd41851cd8de32b00a89a1fca05137857805e738f"},

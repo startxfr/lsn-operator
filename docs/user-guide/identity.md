@@ -1086,8 +1086,11 @@ new database gets its new initial admin disabled too.
   also writes nothing to a client of its own that is disabled, whose service accounts are off, that is public or bearer-only, or whose
   state Keycloak does not say, on every path. If you did not delete or disable that client, ask who did: if
   it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if it was disabled, the operator never
-  enables it: only its owner does, in Keycloak (if the revocation was for a leaked secret, regenerate it in Keycloak before you
-  enable the client, never a read of it, then the way out); if it was deleted, an admin that the operator holds makes it again, with a new secret,
+  enables it: only its owner does, in Keycloak (if the revocation was for a leaked secret: on a Keycloak that the operator runs,
+  only after the strip of step d; on an external one whose step of v0.5 is still to do, first delete this platform's Secret
+  `<adminSecretRef>` (dry run first; take out of there whatever makes it again; check that it stays gone) and give it back only once
+  the owner of that Keycloak decides; then regenerate it in Keycloak before you enable the client, never a read of it, then the way
+  out); if it was deleted, an admin that the operator holds makes it again, with a new secret,
   when Keycloak answers (to keep it out, disable it instead): take it out first (on a Keycloak that the operator runs: as in step d of **The step of
   `v0.5` on a former Keycloak**; on an external one: delete this platform's Secret `<adminSecretRef>`, dry run first; if
   anything makes that Secret again (a GitOps tool, an operator such as External Secrets, a script), take it out of there first;
