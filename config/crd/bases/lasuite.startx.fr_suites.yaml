@@ -1466,7 +1466,8 @@ spec:
                     type: object
                   realm:
                     description: |-
-                      Realm name. Defaults to <namespace>-<name>. Immutable once set. Required when the
+                      Realm name. Defaults to <namespace>-<name>. Immutable once set: an update can neither
+                      change nor remove it, not even with the whole of spec.identity. Required when the
                       Suite supplies clients for the platform Keycloak: it names an existing realm.
                     maxLength: 255
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -2661,6 +2662,11 @@ spec:
             - platformRef
             - version
             type: object
+            x-kubernetes-validations:
+            - message: 'realm is immutable once set: it can neither change nor be
+                removed, and spec.identity cannot be removed once its realm is set'
+              rule: '!has(oldSelf.identity) || !has(oldSelf.identity.realm) || (has(self.identity)
+                && has(self.identity.realm) && self.identity.realm == oldSelf.identity.realm)'
           status:
             description: SuiteStatus is the observed state of a Suite.
             properties:

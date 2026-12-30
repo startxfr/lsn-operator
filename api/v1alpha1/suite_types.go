@@ -12,7 +12,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// The realm rule sits on the spec, which every Suite has (R1-R6-1 of round 6): a transition rule runs only when its field is in
+// both the old and the new object, so the rule of SuiteIdentity alone let spec.identity.realm change x -> y in two updates, through
+// an object with no spec.identity. The rule of SuiteIdentity stays, for the path of a change in place.
+
 // SuiteSpec is one tenant of La Suite numérique.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.identity) || !has(oldSelf.identity.realm) || (has(self.identity) && has(self.identity.realm) && self.identity.realm == oldSelf.identity.realm)",message="realm is immutable once set: it can neither change nor be removed, and spec.identity cannot be removed once its realm is set"
 type SuiteSpec struct {
 	// SuitePlatform this Suite belongs to. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="platformRef is immutable"
@@ -84,7 +89,8 @@ type SuiteIdentity struct {
 	// +optional
 	Mode IdentityMode `json:"mode,omitempty"`
 
-	// Realm name. Defaults to <namespace>-<name>. Immutable once set. Required when the
+	// Realm name. Defaults to <namespace>-<name>. Immutable once set: an update can neither
+	// change nor remove it, not even with the whole of spec.identity. Required when the
 	// Suite supplies clients for the platform Keycloak: it names an existing realm.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
