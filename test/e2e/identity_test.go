@@ -814,6 +814,62 @@ spec:
 		Consistently(podUID).WithTimeout(90 * time.Second).WithPolling(10 * time.Second).Should(Equal(before))
 		Expect(condition("IdentityReady", platform...)()).To(Equal("True/Reconciled"))
 	})
+
+	// D4 of decision I (lsn-security's condition on its design review, S7 of the reviews of round 1): the
+	// operator writes a realm as a whole map. The tag of the Suite and an attribute that it does not know
+	// survive a drift repair, then a takeover by a Suite made again under the name, given the realm by the
+	// entry of the cluster admin, whose UID the operator writes. The last spec of the container: it deletes
+	// the Suite and makes it again.
+	It("D4: the tag and an unknown attribute of the realm survive a drift repair, a takeover and its mark", func() {
+		realm := identityNamespace + "-idp"
+		attributes := func(uid string) string {
+			return fmt.Sprintf("ATTR managed=%s/idp uid=%s unknown=kept registrationAllowed=false", identityNamespace, uid)
+		}
+		poke := func() {
+			GinkgoHelper()
+			_, err := kubectl(ns("annotate", "suite", "idp", "--overwrite",
+				"e2e.lasuite.startx.fr/poke="+time.Now().Format(time.RFC3339Nano))...)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		uid, err := jsonpath("{.metadata.uid}", suite...)()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(checks("realm-d4-edit")).To(ContainSubstring("OK the realm has an unknown attribute and a drifted setting"))
+		poke()
+		Eventually(func() string { return checks("realm-attributes") }).WithTimeout(5*time.Minute).
+			WithPolling(20*time.Second).Should(ContainSubstring(attributes(uid)), "after the drift repair")
+
+		// The Suite goes with Retain and comes again: another UID, refused on its kept realm until the entry is there.
+		_, err = kubectl(ns("patch", "suite", "idp", "--type=merge", "-p", `{"spec":{"deletionPolicy":"Retain"}}`)...)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(ns("delete", "suite", "idp", "--timeout=10m")...)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(ns("apply", "-f", filepath.Join(testdata, "suite.yaml"))...)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(condition("IdentityReady", suite...)).WithTimeout(5 * time.Minute).WithPolling(interval).
+			Should(Equal("False/RealmReleased"))
+		again, err := jsonpath("{.metadata.uid}", suite...)()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again).NotTo(Equal(uid))
+		entry := fmt.Sprintf("%s/idp=%s@%s", identityNamespace, realm, uid)
+		Expect(jsonpath(`{.status.conditions[?(@.type=="IdentityReady")].message}`, suite...)()).To(ContainSubstring(entry))
+		Expect(checks("realm-attributes")).To(ContainSubstring(attributes(uid)), "untouched while refused")
+		_, err = kubectl("annotate", "suiteplatform", "e2e-identity", "--overwrite",
+			"lasuite.startx.fr/adopt-released-realms="+entry)
+		Expect(err).NotTo(HaveOccurred())
+		poke()
+		Eventually(condition("IdentityReady", suite...)).WithTimeout(5 * time.Minute).WithPolling(interval).
+			Should(HavePrefix("True/"))
+		Expect(checks("realm-attributes")).To(ContainSubstring(attributes(again)), "taken, marked with the new UID")
+		// The entry goes once the realm is taken, as identity.md says (B7 of lsn-security's reviewer B on 7150abd4).
+		_, err = kubectl("annotate", "suiteplatform", "e2e-identity", "lasuite.startx.fr/adopt-released-realms-")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(jsonpath(`{.metadata.annotations.lasuite\.startx\.fr/adopt-released-realms}`, platform...)()).To(BeEmpty())
+		// The realm is the Suite's now: without the entry, it stays ready (N11 of lsn-security's round 3).
+		poke()
+		Consistently(condition("IdentityReady", suite...)).WithTimeout(90 * time.Second).WithPolling(15 * time.Second).
+			Should(HavePrefix("True/"))
+		Expect(checks("realm-attributes")).To(ContainSubstring(attributes(again)), "still marked with the new UID")
+	})
 })
 
 // The namespaces of the policy probes and of the second Suite of the identity e2e test.
