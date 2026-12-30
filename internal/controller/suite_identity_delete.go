@@ -62,7 +62,9 @@ type residual struct {
 // cleanUpIdentity cleans up, when a Suite is deleted, what the operator made for it in Keycloak, from its record (M1): with
 // deletionPolicy Delete it deletes the realms that it recorded, and revokes the clients of the Suite in a realm that it only derived
 // from the spec; with Retain it revokes the clients of the Suite in every realm of the record and keeps the realms and their users
-// (user decision B). A Suite with no record gets the realm of its spec, revoke only (C1), and that look never holds it.
+// (user decision B). A Suite with no record gets the realm of its spec, revoke only (C1): that look holds no realm, but the identity
+// sync client of Messages holds the Suite while no Admin API client can be made or its revoke fails, until the bound (M2 of round 4
+// of decision I): no released operator writes a record, so a Suite with none may still have that client (identity.md).
 //
 // What Keycloak answers decides (M7): a realm or a client that is gone is done; a refusal (403), or a realm that cannot be read with
 // its owner, is a Warning and an entry of status.identityResiduals of the platform, and the Suite is released; any other error is

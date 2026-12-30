@@ -5,8 +5,17 @@ metadata:
 spec:
   namespace: lasuite-e2e
   platform: auto
+  # The Keycloak is connection only: this kind cluster runs none, and the operator manages no
+  # realm. On a platform that manages the realms and whose operator client is not bootstrapped,
+  # the deletion of a Suite is held by the identity sync client of Messages until its namespace
+  # goes (identity.md, a deletion held on the identity sync client); these tests are about how
+  # a Suite follows its platform. The managed Keycloak is tested in the identity e2e.
   identity:
-    keycloak: {managed: true, hostname: auth.apps.example.com, instances: 1}
+    keycloak:
+      managed: false
+      external:
+        url: https://auth.apps.example.com
+        realmManagement: None
   components:
     - {kind: postgresql, managed: true, provider: cnpg}
     - {kind: valkey, managed: true, provider: builtin}
