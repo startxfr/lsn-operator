@@ -815,8 +815,26 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `suite` _string_ | Suite is the deleted Suite, as namespace/name. |  | MaxLength: 317 <br /> |
 | `realm` _string_ | Realm is the realm where its clients are left. |  | MaxLength: 255 <br /> |
-| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, EndpointChanged, RealmsNotManaged or NotEnrolled. |  | MaxLength: 64 <br /> |
+| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, EndpointChanged, RealmsNotManaged, NotEnrolled or<br />MarkingNotBegun. |  | MaxLength: 64 <br /> |
 | `time` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | Time is when the Suite was released. |  |  |
+
+
+#### IdentityStamping
+
+
+
+IdentityStamping is the marking of the realms of the Suites of a platform with the UID of their Suite, on one Keycloak.
+
+
+
+_Appears in:_
+- [SuitePlatformStatus](#suiteplatformstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `key` _string_ | Key is the first 32 hexadecimal digits of the SHA-256 of the Keycloak key of the platform (the endpoint of the records). |  | Pattern: `^[0-9a-f]\{32\}$` <br /> |
+| `since` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | Since is when the operator began to mark the realms on that Keycloak. A realm with no mark is taken without the entry of<br />the cluster admin only by a Suite created more than 2 minutes before the earlier of it and identityFirstStart (the margin for<br />the clocks), and only until complete. |  |  |
+| `complete` _boolean_ | Complete is true once every realm that a Suite of the platform names was read again with its mark, or shown as not the<br />Suite's to mark. |  | Optional: \{\} <br /> |
 
 
 #### InventoryEntry
@@ -1506,7 +1524,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `mode` _[IdentityMode](#identitymode)_ |  | private | Enum: [public-sector private] <br />Optional: \{\} <br /> |
-| `realm` _string_ | Realm name. Defaults to \<namespace>-\<name>. Immutable once set. Required when the<br />Suite supplies clients for the platform Keycloak: it names an existing realm. |  | MaxLength: 255 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
+| `realm` _string_ | Realm name. Defaults to \<namespace>-\<name>. Immutable once set: an update can neither<br />change nor remove it, not even with the whole of spec.identity. Required when the<br />Suite supplies clients for the platform Keycloak: it names an existing realm. |  | MaxLength: 255 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
 | `proconnect` _[ProConnectSpec](#proconnectspec)_ |  |  | Optional: \{\} <br /> |
 | `clients` _[SuiteClients](#suiteclients)_ | Client Secrets of the apps, created by the customer in the Suite namespace. Required<br />with an external OIDC provider, and with a platform Keycloak whose realmManagement<br />is None; refused otherwise, since the operator then creates the clients. |  | Optional: \{\} <br /> |
 | `external` _[ExternalOIDC](#externaloidc)_ | An OIDC provider other than Keycloak. The Suite supplies its clients, and the realm<br />features are unavailable. |  | Optional: \{\} <br /> |
@@ -1605,8 +1623,10 @@ _Appears in:_
 | `detectedPlatform` _[PlatformType](#platformtype)_ | Detected platform, openshift or kubernetes. |  | Enum: [auto openshift kubernetes] <br />Optional: \{\} <br /> |
 | `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
 | `identityTransport` _string_ | Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: https once the Keycloak<br />answers over HTTPS with the certificate of its Service (its HTTP port is still open until every Suite that signs in<br />through it holds the URL and the CA of HTTPS), then httpsOnly once the HTTP port is closed. It only moves forward, and never<br />goes back or away: a failure of the certificate is reported, and the operator does not fall back to HTTP. |  | Enum: [http https httpsOnly] <br />Optional: \{\} <br /> |
-| `identityResiduals` _[IdentityResidual](#identityresidual) array_ | IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not<br />clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the<br />Suite named another Keycloak): the newest first, at most 32. On the Keycloak that the platform names now, the cluster admin<br />revokes by hand the clients of an entry, then removes it (kubectl patch --subresource=status). An entry RecordMismatch or<br />EndpointChanged names realms recorded on another Keycloak: a residual for the owner of that Keycloak, nothing through a<br />former URL; once it is noted for that owner, remove the entry only, nothing in Keycloak (an entry EndpointChanged may be a<br />live Suite on the same Keycloak) (identity.md, Cleaning up by hand). |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `identityResiduals` _[IdentityResidual](#identityresidual) array_ | IdentityResiduals is what Suites left in the Keycloak of this platform, because the operator could not clean it up: deleted<br />Suites (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the Suite named<br />another Keycloak), and live Suites whose record names another Keycloak (RecordMismatch, EndpointChanged); only in realms that<br />their record names, or that a read of that very pass showed marked with their UID, never in a realm that only the spec of a<br />Suite names (identity.md): the newest first, at most 32. On the Keycloak that the platform names now, the cluster admin<br />revokes by hand the clients of an entry, then removes it (kubectl patch --subresource=status). An entry RecordMismatch or<br />EndpointChanged names realms recorded on another Keycloak: a residual for the owner of that Keycloak, nothing through a<br />former URL; once it is noted for that owner, remove the entry only, nothing in Keycloak (an entry EndpointChanged may be a<br />live Suite on the same Keycloak) (identity.md, Cleaning up by hand). |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `identityResidualsDropped` _integer_ | IdentityResidualsDropped counts the entries of identityResiduals that the operator dropped, oldest first, because the list<br />was full: the operator log has each one. It only grows until the cluster admin sets it back (removes it) once those clients<br />are handled; while it is above 0, the condition IdentityLeftovers says so. |  | Maximum: 1e+09 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `identityStamping` _[IdentityStamping](#identitystamping)_ | IdentityStamping is where the operator stands in marking the realms of the Suites of this platform with the UID of their<br />Suite (the realm attribute lasuite.startx.fr/suite-uid). key names the Keycloak it holds for, since is when the marking began<br />on that Keycloak (the earliest of that time, of identityFirstStart and of the first start of every other SuitePlatform on that<br />Keycloak), and complete says that every realm that a Suite of the platform names was read again with its mark. Only the operator writes it, once per Keycloak, and never takes complete back; another Keycloak starts<br />again. The annotations lasuite.startx.fr/identity-stamping-since and lasuite.startx.fr/identity-stamps-complete mirror it<br />for a restore that drops the status (identity.md). |  | Optional: \{\} <br /> |
+| `identityFirstStart` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | IdentityFirstStart is when the first pass of an operator v0.12 on this platform began, whatever its Keycloak: the earliest of<br />that time and of the first start of every other SuitePlatform of the cluster, whatever its Keycloak, from a whole list that<br />shows this platform. Only the operator writes it, once, and never moves it, a change of Keycloak included: a Suite created<br />after it never takes a realm with no mark without the entry of the cluster admin. The annotation<br />lasuite.startx.fr/identity-first-start mirrors it; a value of that annotation later than now counts as absent (identity.md). |  | Optional: \{\} <br /> |
 
 
 #### SuiteSpec

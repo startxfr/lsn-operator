@@ -750,10 +750,19 @@ resource of a `Suite` by hand.
   is released, and an entry in `status.identityResiduals` of the `SuitePlatform` says what is left. Setting `Retain` no
   longer unblocks a deletion, since `Retain` calls Keycloak too.
 - **`serviceaccount-messages` and `<suite>-messages-identity-sync` go** (F28): nothing used them. An application that you
-  installed by hand and that read that Secret stops working; it has to get its own client.
+  installed by hand and that read that Secret stops working; it has to get its own client. The client goes from every realm
+  that the `Suite` names or records on the Keycloak of its platform, its default realm `<namespace>-<name>` included,
+  whatever the tag or the UID of that realm (only the client
+  tagged with the `Suite` exactly), and a `Suite` of the same name on another cluster that uses this Keycloak loses its unused
+  one too. A deleted `Suite` revokes it before it is released. A Secret of it that an earlier operator released holds a dead
+  credential once its client is gone (the operator deletes that client in every realm that the `Suite` names on this
+  Keycloak, whoever owns the realm: [identity.md](identity.md)): delete it then. A deleted `Suite` whose platform Keycloak
+  the operator cannot act on is held until that client is revoked, and switching the management of the realms off, or
+  pointing the platform at another Keycloak, stops that revoke for every `Suite` of the platform: list their realms before
+  ([the ways out](identity.md#a-deletion-held-on-the-identity-sync-client)).
 - **`spec.identity.realm` is at most 255 characters, and the URL of an external Keycloak has no `user:password@`**: the
   API server refuses them from `v0.12` (an object stored before keeps working until it changes), and that URL is at most
-  2048 characters. A kept client needs the `issuer` key in the Secret of the team, equal to the issuer of the realm on the
+  2048 characters. Once `spec.identity.realm` is set, `spec.identity` cannot be removed either. A kept client needs the `issuer` key in the Secret of the team, equal to the issuer of the realm on the
   Keycloak of the platform.
 - **Install the CRDs of `v0.12` before its operator**: the whole record of a Suite (`status.managedIdentity`, with
   `verified`) and `status.identityResiduals` (with `identityResidualsDropped`) of a `SuitePlatform` are new in `v0.12` (and the URL of an external Keycloak
@@ -769,9 +778,54 @@ resource of a `Suite` by hand.
   ([identity.md](identity.md#cleaning-up-by-hand)).
 - **A realm of the operator `v0.5`** (attribute `true`) is no longer taken by name: the cluster admin names it for its Suite
   in the annotation `lasuite.startx.fr/adopt-legacy-realms` of the `SuitePlatform` (`namespace/name=realm`). A `Suite` that
-  had taken it already keeps it (the realm carries its name since).
-- **A client Secret that `v0.11` released with `Retain`** has no controller: the operator revokes its client, and leaves the
-  Secret, which holds a dead credential; delete it by hand.
+  had taken it already keeps it (the realm carries its name since). Taken, it gets the name and the UID of the Suite in the
+  same write.
+- **A realm carries the UID of its Suite** (decision I, [identity](identity.md#the-uid-of-the-suite-on-its-realm-decision-i)):
+  a `Suite` made again under the same `namespace/name`, by a team, a restore (Velero) or GitOps, no longer takes the realm that
+  the former one kept with `Retain`. It reports `RealmReleased`, whose message gives the entry
+  `namespace/name=realm@<UID>` that the cluster admin adds to the annotation `lasuite.startx.fr/adopt-released-realms` of the
+  `SuitePlatform`. Add that step to your restore runbook
+  ([after a restore](identity.md#after-a-restore-or-a-suite-made-again-by-gitops)): the apps of such a Suite do not sign users
+  in until the entry is there. Add the entry only for your own restore, your own re-creation by GitOps or the same owner: the
+  earlier Suite is one of that name that kept the realm (deleted with `Retain`, or with `Delete` while another Suite kept the realm
+  or Keycloak refused its delete, or one that only named it), or one of that name live on another cluster that uses this Keycloak,
+  so ask its owner, and remove the entry once the realm is taken. An Argo CD `Replace` sync keeps the UID; only `Replace` with `Force`, or a delete and a
+  create, changes it.
+- **Each `SuitePlatform` marks the realms of its Suites** on its first passes (`status.identityFirstStart` and
+  `status.identityStamping`, mirrored in the annotations `lasuite.startx.fr/identity-first-start`,
+  `lasuite.startx.fr/identity-stamping-since` and `lasuite.startx.fr/identity-stamps-complete`): it writes the UID of each
+  `Suite` made before the upgrade into the realms that it uses. The first start is written at the very first pass of `v0.12`,
+  even on a platform that waits for something else, does not manage the realms or is being deleted, as the earliest of the
+  cluster, and never moves, whatever Keycloak the platform names later. A `Suite` waits (`RealmMarkingPending`) until the
+  platform has written its start, a pass or two, and its deletion waits too. A `Suite` made in the 2 minutes before that first
+  pass, or that did not use the managed identity or had a record that named other realms when the marking ran, is refused on its own realm and needs the entry
+  above; its message says that the realm may be its own. The platform asks for a pass every 2 minutes on a Keycloak that the
+  operator runs, every 3 minutes on an external one, until the marking is complete. To see, read only, the realms that carry the tag of a `Suite` and no UID, list the names of the realms of your
+  Keycloak with their attributes `lasuite.startx.fr/managed` and `lasuite.startx.fr/suite-uid` only
+  ([identity](identity.md#the-uid-of-the-suite-on-its-realm-decision-i)); once the marking is complete, they are protected.
+  `v0.13` removes the window of the migration ([identity](identity.md#the-realms-of-the-suites-before-v012)).
+- **The `SuitePlatforms` of a cluster** share its earliest first start, whatever their Keycloak: on a platform made later, a `Suite`
+  made after that first start needs the entry for its realm. Each platform marks, and completes, on its own.
+- **A realm that only the spec of a connection-only `Suite` names is no longer written** (decision I,
+  [identity](identity.md#the-realms-of-the-suites-before-v012)): `v0.11` revoked the clients tagged with the `Suite` there; `v0.12`
+  writes nothing in such a realm unless it carries the UID of the `Suite`, and reports the clients that are left there in the
+  condition `IdentityLeftover` of a live `Suite`, or with the Warning `IdentityLeftUntouched` at its deletion, never in
+  `status.identityResiduals` of the `SuitePlatform`: a namespace given to another team keeps the realms of the team before it. Ask
+  the owner of the realm first; then delete those clients by hand after the checks of
+  [cleaning up by hand](identity.md#cleaning-up-by-hand), or give the realm by the entry.
+- **`status.identityFirstStart` and `status.identityStamping` are new in the CRDs of `v0.12`**: with the CRDs of `v0.11` they are
+  pruned, and the marking lives in its annotations only: the status does not win over them, removing
+  `identity-stamps-complete` reopens the window, and the roles `suiteplatform-admin-role` and `suiteplatform-editor-role` can move
+  both starts. When the annotations cannot be written either, nothing is marked. Install the CRDs of `v0.12` first.
+- **A rollback to `v0.11.4`** drops `status.identityFirstStart` and `status.identityStamping` at its first status write, and keeps
+  the annotations that mirror them: the next `v0.12` takes them back from there (a start later than now counts as absent). While
+  `v0.11.4` runs it takes realms by their tag again, as before decision I; its drift repair merges the attributes of a realm, so
+  it never strips `lasuite.startx.fr/suite-uid`. A `Suite` made during the rollback has a `creationTimestamp` after the first start: after
+  the upgrade again, it is refused on the realm that `v0.11.4` made for it (`RealmReleased`, kept before `v0.12`), which fails
+  closed. Its message then means that the realm is probably its own: check it as for a restore, and add the entry.
+- **A client Secret that `v0.11` released with `Retain`** has no controller: the operator revokes its client in a realm that is
+  the `Suite`'s, and leaves the Secret, which holds a dead credential once its client is revoked (there, or by hand:
+  [cleaning up by hand](identity.md#cleaning-up-by-hand)); delete it then.
 - **A realm is never shared across namespaces**: a deleted `Suite` with `Delete` deletes its realm even when a `Suite` of
   another namespace names it or uses it as its provider (event `RealmSharedAcrossNamespaces`).
 - **One external Keycloak per cluster.** The attribute `<namespace>/<suite>` that tags a realm and its clients names no

@@ -91,14 +91,114 @@ connection Secret `<suite>-<app>-oidc`; when the Suite changes, their enabled fl
 flows, URLs, redirect URIs, web origins, logout settings and `siret` mapper are set back.
 A client of the same name without the attribute is never adopted.
 
+### The identity sync client of Messages
+
 Since `v0.12` the operator no longer makes the identity sync client of Messages,
 `serviceaccount-messages`, nor its Secret `<suite>-messages-identity-sync` (F28): that
 client could manage the users of the realm, and nothing used it, neither the operator nor
 the chart of Messages. The one that an earlier operator made is revoked on the next pass, at
-once and in every realm that the Suite names or recorded, then its Secret is deleted: also for
-a Suite whose identity the operator still manages, one that is refused, or one whose realm is
-in conflict. Once it is gone everywhere, `status.managedIdentity.identitySyncRevoked` says so,
-and the operator asks Keycloak no more about it.
+once and in every realm that the Suite names or records on the Keycloak of its platform, its
+default realm `<namespace>-<name>` included even when `spec.identity.realm` names another one
+(never `master`, nor a name over 255 bytes), whatever the tag or the UID of that realm, without
+reading it: only the client
+`serviceaccount-messages` whose attribute `lasuite.startx.fr/managed` is the Suite exactly. Then
+its Secret is deleted: also for a Suite whose identity the operator still manages, one that is
+refused, or one whose realm is in conflict or kept by an earlier Suite of that name. It is an
+unused credential that can manage users, so no owner loses anything, and it is the only write
+that the operator makes in a realm that is not the Suite's. A Suite of the same namespace and
+name on another cluster that uses this Keycloak loses its unused identity sync client too. A
+deleted Suite revokes it too, before it is released, by the classes of a failed cleanup. A list
+or a delete that fails (5xx, a transport error, no answer), or no Admin API client at all
+(Keycloak cannot be reached, the operator client is not bootstrapped, the HTTPS check holds),
+holds the deletion, whatever the other realms are, with the Warning `IdentityCleanupWaiting` on
+every pass that holds (the realms, and a fixed class: "Keycloak did not answer, failed, or gave an
+answer that the operator cannot use", or why there is no Admin API client); the other realms are
+cleaned up meanwhile.
+Past the bound the Suite is released with an entry `Unreachable` only for a recorded realm (one
+that its record names, not `fromSpec`), and the Warning `IdentitySyncNotRevoked` with a line in
+the operator log for the others: the realm of its spec, its default realm, a `fromSpec` entry. A
+refusal (a 403, or a list of the clients that shows nothing to measure: a client listed without
+its attributes, a list without the realm's own client, or an empty list) is an
+entry `Forbidden` for a recorded realm and that Warning for the others, and releases the Suite at
+once; so does a realm that answers 404 while the client of the operator sees no realm, with the
+Warning `IdentityRealmNotConfirmed` for a recorded one. A Secret of that client that an earlier
+operator released holds a dead credential once its client is gone (the operator deletes that
+client in every realm that the Suite names on this Keycloak, whoever owns the realm, and only
+that client): delete it then. Every realm of the record and the default realm are asked, one
+whose other clients are revoked included, until a new list of the clients shows it gone in every
+one of them, and never on no realm at all; then
+`status.managedIdentity.identitySyncRevoked` says so, its Secret goes, and the operator asks
+Keycloak no more about it; a list or a delete that fails sets nothing, and the next pass asks
+again. Until then a full record makes no room for a new realm (the Warning `IdentityRecordFull`):
+a revoked realm of the record may still hold that client. A record of another Keycloak waits,
+with no call, and so does the client in the realm of the spec on this Keycloak: a deleted Suite
+whose record names another Keycloak is released with no call on this one, and that client may
+stay in the realm of its spec here; the cluster admin deletes it there as the operator would
+(only `serviceaccount-messages` tagged with the Suite exactly).
+
+#### A deletion held on the identity sync client
+
+A Suite deleted while the operator cannot act on the Keycloak of its platform (the operator
+client is not bootstrapped, Keycloak cannot be reached, or the HTTPS check holds) is held, with
+a record or without one: the identity sync client of Messages may still be in the realms that
+the Suite names (the realm of its spec, its default realm `<namespace>-<name>`, and the realms of
+its record), and with no Admin API client the operator cannot tell a client that was never
+made from one whose Secret went later. Every pass that holds gives the Warning
+`IdentityCleanupWaiting`: "the deletion of this Suite waits: the identity sync client of
+Messages may be left in the realms ..., and ...; once its namespace goes away, past the bound,
+it is released (identity.md)". The ways out:
+
+1. The admin of the platform restores the operator client (the bootstrap of the platform) or
+   the reach of Keycloak. The next pass revokes that client, lists the clients again to see it
+   gone, and releases the Suite. Nothing else is needed.
+2. Only when the operator will never reach that Keycloak again (it may still run, kept for
+   another team): the owner of the namespace of the Suite deletes that namespace. This is
+   destructive: everything in that namespace goes. Before, the admin of the platform copies the
+   realm names from the Warning `IdentityCleanupWaiting`: events are objects of that namespace,
+   they go with it, and expire anyway. That Warning names 5 realms at most (then "and N more"):
+   for a longer list, the names are the realm of the spec of the Suite, its default realm
+   `<namespace>-<name>`, and `status.managedIdentity.realms`. The Suite is released 30 minutes after the later of the
+   deletion of the namespace and the deletion of the Suite. A realm that its record names gets
+   an entry `Unreachable` in `status.identityResiduals` of the `SuitePlatform` (the Warning
+   `IdentityLeftInKeycloak`): after the release, that entry is the only trace that lasts. Any
+   other realm (the realm of its spec and its default realm, for a Suite with no record or a
+   `fromSpec` entry) gets
+   the Warnings `IdentitySyncNotRevoked` and `IdentityNotChecked` and no entry; its name is then
+   only in the operator log line "the identity sync client of Messages of a deleted Suite may be
+   left in realms that its record does not name: the Suite is released with a Warning, and no
+   entry". Then the admin of that Keycloak, never a user of the team, deletes in each of these
+   realms the client `serviceaccount-messages` only when its attribute
+   `lasuite.startx.fr/managed` is the deleted Suite exactly, as the operator would; a client
+   without that attribute, or with another Suite there, stays. A Keycloak that is destroyed
+   takes its realms with it: check that it is gone.
+
+Switching the management of the realms off on a `SuitePlatform` (an external Keycloak whose
+`realmManagement` goes from `Managed` to `None`), or pointing it at another Keycloak (a move
+from the managed Keycloak to an external one included), is itself the trigger, whatever the state of its Suites
+(live or deleted, held or not): from then on the operator no longer revokes the identity sync
+client of Messages of these Suites in those realms, and names none of them. So BEFORE that
+change the platform admin lists, for every Suite of that platform whose
+`status.managedIdentity.identitySyncRevoked` is not `true`, deleted or not, the realm of its
+spec, its default realm `<namespace>-<name>`, and `status.managedIdentity.realms`. A Suite
+deleted after the switch of the management of the realms is released at once. With no record,
+nothing names its realms. With a record, a realm that it names (not `fromSpec`) gets an entry
+`RealmsNotManaged` (the Warning `IdentityLeftInKeycloak`) when its clients are not all revoked
+or it keeps clients, and with `deletionPolicy: Delete` whatever its clients; a `fromSpec` entry
+whose clients are not all revoked, or that keeps clients, gets the Warning `IdentityNotChecked`
+and no entry; nothing names the realm of its spec or its default realm otherwise. For a Suite deleted after a change of Keycloak, see
+[Cleaning up by hand](#cleaning-up-by-hand). After a switch of the management of the realms, the
+admin of the Keycloak of that platform, never a user of a team, deletes in each listed realm the
+client `serviceaccount-messages` only when its attribute `lasuite.startx.fr/managed` is that
+Suite exactly. After a change of Keycloak, the clients left in the realms of the former one are
+a residual for its owner, as in [Cleaning up by hand](#cleaning-up-by-hand).
+
+Do not set `status.managedIdentity.identitySyncRevoked` by hand, and do not remove the finalizer
+of the Suite: each skips the revoke, and nothing measures that the client is gone. Do not change
+the `SuitePlatform` (its Keycloak, or whether it manages the realms) to get a held Suite
+released: the operator checks both before the hold, so the Suite is released at once, as above,
+and the identity sync client of Messages is not revoked where it was held.
+
+### When the operator looks at a Suite
 
 When the operator looks at a Suite, and what it sets back then:
 
@@ -191,6 +291,176 @@ may be a Keycloak that was built again. The record is in the status, which no te
 same name starts with none. A realm that the operator makes is recorded, and that record written, before the realm is made:
 when that write fails, the realm is not made, and the next pass tries again.
 
+### The UID of the Suite on its realm (decision I)
+
+Since `v0.12` a realm that the operator makes or takes for a Suite carries, next to the tag `lasuite.startx.fr/managed`, the
+attribute `lasuite.startx.fr/suite-uid`: the UID of that Suite. A realm is the Suite's only when it carries both its tag and its
+UID. The tag outlives the Suite; the UID does not: a Suite made again under the same `namespace/name`, by a team, by a restore
+(Velero) or by GitOps when it deletes and makes the object again, is a new object with another UID. It never takes alone a realm
+that an earlier Suite of that name kept (`deletionPolicy: Retain`):
+
+- It reports `IdentityReady=False`, reason `RealmReleased`, and the message gives the exact entry to add, with the annotation and
+  the `SuitePlatform`: `namespace/name=realm@<UID of the earlier Suite>`. It names only the realm, the Suite and that UID (or
+  `kept-before-v0.12`, below), nothing else of the realm. The earlier Suite is one of that name that kept the realm (deleted with
+  `Retain`, or with `Delete` while another Suite kept the realm or Keycloak refused its delete, or one that only named it), or one
+  of that name live on another cluster that uses this Keycloak (`namespace/name` is unique in a cluster).
+- The cluster admin adds that entry to the annotation `lasuite.startx.fr/adopt-released-realms` of the `SuitePlatform`, entries
+  separated by commas or spaces. Only the exact entry counts. The next pass takes the realm and writes the UID of the new Suite in
+  it, with every other attribute as read. The entry hands over the realm with its users: add it only for your own restore, your
+  own re-creation by GitOps, or a Suite of the same owner, after asking the owner of the earlier Suite, and remove it once the
+  realm is taken. Besides the cluster admin, anyone with `suiteplatform-admin-role` or `suiteplatform-editor-role` can write that
+  annotation, and so give such a realm: grant those roles as you would that right.
+- Until then nothing of that realm is touched for the new Suite: no setting is set back, no client is made or revoked but the
+  identity sync client of Messages tagged with the name (above), and its `deletionPolicy: Delete` never deletes it. When the
+  record of the Suite follows that realm, the Suite reports that it cannot verify it (`CannotVerify`), as for a realm tagged with
+  another owner; when only its spec named it, it is left alone.
+
+A UID that is not one is never printed, and the operator never takes such a realm: an admin of Keycloak who knows whose realm it
+is sets that attribute to the UID of that Suite.
+
+The operator writes the attributes of a realm as a whole map, every attribute that it does not own as it read it. A change that
+someone makes in the console between that read and the write, in the same pass, is lost; the next pass shows the realm as it is.
+
+An Argo CD `Replace` sync replaces the object: it keeps its UID, and the Suite keeps its realm. Only a `Replace` with `Force`, or
+a delete and a create, makes a new object with another UID.
+
+To see, read only, which realms carry a tag and which carry a UID, list the names and these two attributes only, with an admin
+of the master realm (the `kcadm.sh` rules of **A refused client**; the filter of the attributes is not verified on every
+version of `kcadm.sh`):
+
+```bash
+kcadm.sh get realms --fields 'realm,attributes(lasuite.startx.fr/managed,lasuite.startx.fr/suite-uid)' --config <path>
+```
+
+#### The realms of the Suites before `v0.12`
+
+A realm that a Suite before `v0.12` made has the tag and no UID. The `SuitePlatform` marks them, on its Keycloak:
+
+- On its first pass with `v0.12`, before anything that may stop that pass and whatever it does with the realms, it writes its
+  first start: `status.identityFirstStart`, mirrored in the annotation `lasuite.startx.fr/identity-first-start` (an RFC 3339 time
+  in UTC). It is the earliest of that time and of the first start of every other `SuitePlatform` of the cluster, whatever its
+  Keycloak, from a whole list of the API server that shows the platform itself; when that list fails or does not show it,
+  nothing is written, and nothing is marked until it is. The first start is never moved, whatever Keycloak the platform names
+  later. A platform that is being deleted writes it too. A value of the annotation later than now counts as absent: the Suites
+  wait, and the platform writes a first start of its own.
+- On its first pass on a Keycloak, it writes when the marking began there, once for that Keycloak and never moved: the earliest of
+  that time, of its first start and of the first start of every other `SuitePlatform` of the cluster on that Keycloak (read from
+  the API server; a list that fails writes nothing, and nothing is marked). It is written once the platform has checked its
+  identity provider: while a platform waits there, its Suites wait and their deletions hold. A platform that is being deleted
+  writes it without that check. It is `status.identityStamping` (the
+  key of the Keycloak, `since`, `complete`), mirrored in the annotation
+  `lasuite.startx.fr/identity-stamping-since` (`<key>@<RFC 3339 time>`) for a restore that drops the status. The status wins over
+  the annotation; the annotation is written again from the status.
+- It marks a realm only with starts that the API server holds: the pass that writes them marks nothing, and a later pass reads the
+  platform again from the API server and goes on only when it gives the same first start, and the same start for the same
+  Keycloak. A read that fails marks nothing either.
+- Then, until the marking is complete, it reads the realms that each Suite of the platform names, refused and deleting Suites
+  included: the realm of its spec when the Suite signs its users in with the identity of the platform, and the realms of its record
+  on that Keycloak (an entry `fromSpec`, a guess, never counts as one); never `master`. Each realm is read once per pass, the realms
+  are read at most once every 2 minutes, and the platform asks for a pass every 2 minutes on a Keycloak that the operator runs, every
+  3 minutes on an external one, until the marking is complete. It writes the UID of the Suite in a realm tagged with that Suite and
+  carrying no UID, read again right before, only when that Suite was made more than 2 minutes before the earlier of the first
+  start and the start on that Keycloak (the clocks of the operator and of the API server differ), and the realm is one that its
+  record names, or, with no record or a record that names none, the realm of its spec. The pass reads whether a Suite uses the
+  managed identity from its spec only: a Suite made before the upgrade that is refused for another reason, and whose spec uses the
+  managed identity, gets its tagged unmarked realm marked; `v0.11` would have given it that realm inside the window anyway.
+- Once every such realm is gone, refused for good (a 4xx other than 401, 408, 425 and 429: a 4xx that the operator does not know,
+  such as 407, 421 or 423, completes it too, which fails closed), shown without its attributes, over the bounds of the operator, or
+  tagged with another owner, marked, or not the Suite's to mark, it sets `status.identityStamping.complete`, mirrored in the annotation
+  `lasuite.startx.fr/identity-stamps-complete` (`<key>`). Complete is never unset for that Keycloak. A 5xx, a 401, 408, 425 or 429,
+  a transport error, an answer that is not the realm asked, a mark that does not take, a list of the Suites that fails, the guard
+  of HTTPS or a client of the operator that cannot be made keeps it open, with the Warning `IdentityStampingIncomplete` on the
+  platform; the next pass tries again. A Keycloak that does not answer stops the pass at its first realm.
+- Over the bounds of the operator means a 200 that decodes as that realm, its name read and the one asked, with more than 512
+  attributes; or one JSON object in a 200 at the URL of that realm over 1.5 MiB, with more than 5000 JSON values, or with a key
+  over 4096 bytes, which counts as that realm: its name is not read. No Suite can use such a realm either. A realm over the bounds only while the pass reads it stays kept before `v0.12` for
+  good once trimmed, and a proxy that answers such an object completes the marking for good: both fail closed. An answer that is
+  not JSON, or a 200 that decodes as another realm, keeps the marking open.
+
+What a realm with the tag of a Suite and no UID is meanwhile:
+
+| State of the marking | The realm is |
+|---|---|
+| no start yet | no verdict: the Suite waits (`RealmMarkingPending`), its left realms too; its deletion waits, a Suite with no record included, and once its namespace goes away, past the bound of the cleanup, the Suite is released: with an entry `MarkingNotBegun` for a recorded realm, and for a realm that only its spec names (a guess) with the Warning `IdentityLeftUntouched` and no entry; the realm is never deleted |
+| started, not complete | the Suite's only for a Suite made more than 2 minutes before the start and named by its record as above; for any other Suite it is a realm kept before `v0.12`; a guess (below) is never written, but for the identity sync client of Messages |
+| complete | a realm kept before `v0.12`: taken only with the entry `namespace/name=realm@kept-before-v0.12` |
+
+A Suite made in the 2 minutes before the first pass of its platform with `v0.12`, or that did not use the managed identity or had a
+record that named other realms when the marking ran, is refused on its own realm: its message says that the realm may be its own; add the entry for it as above.
+
+`v0.13` removes the middle row: from then on, an unmarked realm with the tag of a Suite is always a realm kept before `v0.12`.
+
+Who can write the annotations of the marking: the operator; the cluster admin; and anyone with `suiteplatform-admin-role` (all
+verbs on `suiteplatforms`) or `suiteplatform-editor-role` (`patch` and `update` on `suiteplatforms`). The status is written by the
+operator only: those roles have `get` on `suiteplatforms/status`. Each value fails closed:
+
+- A value that does not parse exactly, with the key of the current Keycloak where it has one, counts as absent.
+- `identity-stamps-complete` set early makes every unmarked realm a realm kept before `v0.12`: refused without its entry. Once
+  read, it is copied into `status.identityStamping.complete`, which stays: removing the annotation then changes nothing. Only when
+  the status is gone too (a restore) does the marking count as not complete until its next complete pass.
+- `identity-stamping-since` and `identity-first-start` count only when the status holds nothing for them (a restore), and only up
+  to what the operator would write now: a start later than now counts as absent, and the Suites wait. Moving one earlier narrows the Suites that may take an
+  unmarked realm; moving it later, up to now, widens them, for unmarked realms only, on that platform: it is in the hands of
+  whoever administers that platform. An early `identity-first-start` on another platform of the cluster narrows this one too
+  (fail closed); a garbage value counts as absent there, and narrows nothing.
+- With the CRDs of `v0.11` the status fields of the marking are pruned, and the annotations are the only store: the status does
+  not win, removing `identity-stamps-complete` reopens the window, and the roles above can move both starts. On another platform
+  of the cluster, the same roles can make the first start of that platform not count for the earliest one (garbage counts as
+  absent). Install the CRDs of `v0.12` first.
+
+A new Keycloak (another URL, the same one under another URL, or a managed one instead of an external one) starts the marking again
+on it, from a new start, not complete; a Suite made after the first start of the platform still takes no unmarked realm without
+the entry.
+
+Residuals: the first start of a platform is the earliest among the platforms of its cluster. Several clusters on one Keycloak do not
+see each other (see **One external Keycloak per cluster** in the upgrade notes). A platform that was deleted, with no other one in
+the cluster to carry its first start, leaves none: a platform made later starts from its own first pass. And a Suite made before
+the upgrade against a platform name that did not exist yet stays eligible on that platform once it is made, inside its window. On
+a platform made after the first pass of `v0.12` in the cluster, a Suite made before its own first pass but after that earliest
+first start needs the entry.
+
+A realm that only the spec of a Suite names, when that Suite does not use the managed identity (a guess: the Suite has no record
+on this Keycloak, or only entries `fromSpec`, shown as the Suite's or keeping clients included), is never written, but for the
+identity sync client of Messages (above), unless it carries
+the UID of the Suite: a namespace given to another team keeps the realms of the team before it, and a Suite of the new team that only
+connects never made them. Marked with that UID, its clients are revoked as before. With no UID, in the window or kept before
+`v0.12`, the operator lists its clients, read only: when a client tagged with the Suite is left there (the identity sync client of
+Messages apart, above), a live Suite reports `IdentityLeftover` with a fixed text ("clients tagged with this Suite are left in the
+realms R, which carry no Suite UID: they may be another team's, and the operator writes nothing there; ask the owner of each
+realm"), and its record keeps the realm; a deleted Suite gets the Warning `IdentityLeftUntouched` and one line in the operator log,
+and is released. Neither writes an entry in `status.identityResiduals`: a team controls this case, and must not fill that bounded
+list. Nothing is written in Keycloak, but the delete of the identity sync client. When none is left, it is done. Marked with another UID, or with a value that is not a UID, it
+is done, with no report. A list that fails, or is refused, is no verdict: a live Suite asks again on the next pass; a deleted one
+waits until the bound, then is released with the Warning. `v0.11` revoked these clients by their tag; `v0.12` reports them rather
+than touch a realm that may be another team's. Ask the owner of the realm first, as for any entry (above); then delete them by hand
+after the checks of **Cleaning up by hand**, the check of the Suite UID included, or give the realm to the Suite by the entry. A
+realm that the record names (an entry without `fromSpec`) keeps the rule of the pass: marked, then revoked. Before the marking is
+complete, a Suite that turns the managed identity on, if only for one pass, makes the realm of its spec its own by the legacy rule
+(marked, then revoked): it is no guess while it uses the managed identity.
+
+#### After a restore, or a Suite made again by GitOps
+
+A `Suite` restored by Velero, or deleted and made again by GitOps, is a new object: another UID, and a `creationTimestamp` of now.
+It is refused on its kept realm (`RealmReleased`). Check first that the realm is the one of your own earlier Suite: it is an earlier
+Suite of that name that kept it (deleted with `Retain`, or with `Delete` while another Suite kept the realm or Keycloak refused its
+delete, or one that only named it), or a Suite of that name live on another cluster that uses this Keycloak; ask its owner when it
+is not you. Then read the entry in its message, and add it to the annotation of the `SuitePlatform`, the whole list at once, since
+`kubectl annotate --overwrite` replaces the value. Give the `resourceVersion` that you read, so that the write is refused when
+someone changed the platform in between:
+
+```bash
+kubectl get suiteplatform <platform> -o jsonpath='{.metadata.resourceVersion} {.metadata.annotations.lasuite\.startx\.fr/adopt-released-realms}'
+kubectl annotate suiteplatform <platform> --overwrite --resource-version=<resourceVersion read> \
+  lasuite.startx.fr/adopt-released-realms='<entries already there>,<namespace>/<name>=<realm>@<UID>'
+```
+
+Once the Suite reports `IdentityReady=True`, remove that entry the same way. The apps of that Suite do not sign users in until the
+entry is there. A `SuitePlatform` restored without its status keeps its annotations: the first start, the start and the complete
+flag come back from them. When they are gone, it writes a new first start and a new start, and the strict rule holds for every
+realm marked since `v0.12`; only realms that never got a UID follow the window of the table above, for Suites made before that new
+first start, until the marking is complete again. A `SuitePlatform` made again also has another UID, so the records of its Suites
+no longer match it (`RecordMismatch`): see **When a Suite is deleted (F20)**.
+
 ### When a Suite leaves its realm (F20, F24)
 
 A Suite leaves the realm that the operator managed for it when the last app that signs users in is disabled and no extra
@@ -237,6 +507,7 @@ Suites in its condition `IdentityLeftovers`:
 |---|---|
 | `True`, `RevocationPending` | Clients wait for the apps that use them, or for the new realm; the message names them. |
 | `True`, `RevocationFailed` | Keycloak refused a delete or did not answer; the operator log has the error, and the next pass tries again. |
+| `True`, `CannotVerify`, "clients tagged with this Suite are left in the realms ..." | A guess (decision I): clients of the Suite are left in a realm that only its spec names and that carries no Suite UID. They may be another team's: the operator writes nothing there. Ask the owner of the realm, then delete them by hand or give the realm by the entry. |
 | `True`, `CannotVerify` | The realm cannot be read with its owner (403, or a realm without its attributes), or Keycloak refuses to list its clients or to show the secret of a kept client (403): nothing is revoked. Give the client of the operator the rights to view the realm and its clients, or [clean up by hand](#cleaning-up-by-hand). |
 | `True`, `RecordMismatch` | The record names another Keycloak: nothing is done; its realms are a residual for the owner of that Keycloak ([Cleaning up by hand](#cleaning-up-by-hand)). |
 | `True`, `RealmsNotManaged` | The platform no longer manages the realms: nothing can be revoked. [Clean up by hand](#cleaning-up-by-hand). |
@@ -296,8 +567,8 @@ The operator cleans up from the record only:
   decision B of 2026-12-22): before, the clients and their Secrets stayed. The infrastructure is released first, so that
   a Keycloak that fails holds only the clients, never the data; the client Secrets are not released, they go with the
   Suite.
-- `deletionPolicy: Delete` deletes each recorded realm that is tagged with the Suite exactly, read again right before the
-  delete. Another Suite of the same namespace that uses the realm (its external provider is that realm, or it gives its
+- `deletionPolicy: Delete` deletes each recorded realm that is the Suite's (its tag and its UID, or the rule of the realms
+  before `v0.12`: decision I above), read again right before the delete. Another Suite of the same namespace that uses the realm (its external provider is that realm, or it gives its
   own client Secrets for it) keeps it: only the clients of the deleted Suite go, and the event `RealmKept` counts those
   Suites (the operator log names them). No Suite records that realm afterwards: once those Suites are gone too, it stays
   in Keycloak, and the cluster admin deletes it by hand if no one uses it. It writes no entry to `status.identityResiduals`: nothing is left for the
@@ -308,14 +579,21 @@ The operator cleans up from the record only:
   `fromSpec` is never deleted: its clients are revoked.
 - A Suite with no record (deleted right at the upgrade, held before its identity step, or whose status was lost), or
   whose record holds only the realm that its spec names (`fromSpec`: the guess that a Suite with its own provider saves
-  when it leaves a realm): the operator looks at that realm, revokes only the clients tagged with the Suite there, and
-  never deletes it; with `Delete`, a realm tagged with the Suite that stays gets the Warning `RealmKeptNoRecord`. The team
-  chose that name, so that look never holds the Suite and writes no entry: a failure, a refusal, or a realm shown
-  without its owner is the Warning `IdentityNotChecked`, and the Suite is released. Only once Keycloak shows the realm
-  tagged with the Suite exactly is it followed as a recorded realm: the record says so (`verified`, or a kept client), so
-  that a later pass that cannot read it still follows it; a refused revocation is then an entry, and a failure is retried.
+  when it leaves a realm): the operator looks at that realm, revokes only the clients tagged with the Suite there when the
+  realm is the Suite's by decision I (a guess only when it carries the UID of the Suite: decision I above), and never deletes
+  it; with `Delete`, a realm tagged with the Suite that stays gets the Warning `RealmKeptNoRecord`. The team chose that name, so
+  that look holds the Suite in three cases only: while its platform has not begun the marking (the first row of the table of
+  decision I, with the Warning `IdentityCleanupWaiting`), while the revoke of the identity sync client of Messages there fails (not
+  a refusal: above) or the operator has no Admin API client while that client may be left, and, for a guess, while Keycloak gives no verdict on it (with
+  the Warning `IdentityCleanupWaiting`); past the bound, each is released with a Warning and no entry for the look. Otherwise it
+  writes no entry: a guess with clients left is the Warning `IdentityLeftUntouched`, and a failure, a refusal, or a realm shown
+  without its owner is the Warning `IdentityNotChecked`; the Suite is released. Every `fromSpec` entry is a look at deletion,
+  whatever its `verified` flag or its kept clients: only a read of that very pass that shows the realm marked with the UID of the
+  Suite makes it followed for the rest of the pass, and the record says so (`verified`); a refused revocation is then an entry,
+  and a failure is retried.
   At deletion that flag is written at once; a write that fails holds the Suite, since the status is the only place that
-  keeps it. A Suite deleted in the very pass where the left path learnt the flag loses it (its status write conflicts), and
+  keeps it. An edit of the spec of a Suite that is being deleted (its realm, or whether it uses the managed identity)
+  changes which realm is a guess for the passes after it, as on a live Suite. A Suite deleted in the very pass where the left path learnt the flag loses it (its status write conflicts), and
   the deletion learns it again only if Keycloak answers then: a narrow residual.
 - A namespace that is no longer enrolled for the platform: nothing is done on the platform side, and the realms of the
   record that still hold clients go to `status.identityResiduals` (`NotEnrolled`). When only the right of the operator is
@@ -412,7 +690,10 @@ the operator reads (attributes, display names), outside what the operator checks
 
 A deleted Suite held on a realm, in a namespace that stays, is held until that realm can be read. To release it after checking
 the realm by hand, remove the entry of that realm from `/status/managedIdentity/realms` of the Suite (`kubectl patch
---subresource=status --type=json`, with a `test` of its name at that index, then a `remove`); with `Delete`, marking it
+--subresource=status --type=json`, with a `test` of its name at that index, then a `remove`), and only once
+`status.managedIdentity.identitySyncRevoked` is `true` or the realm is confirmed gone: otherwise the admin of that Keycloak first
+deletes there the client `serviceaccount-messages` tagged with that Suite exactly, since the operator no longer asks a realm that
+the record does not name, nor names it after the release; with `Delete`, marking it
 `revoked: true` does not release a recorded realm. A client of the operator that sees only part of the clients of a realm (fine
 grained admin permissions) gets a list that holds `realm-management` and not the clients of the Suite: the operator then counts
 them revoked. Give it the view of every client of the realms that it manages. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
@@ -421,12 +702,13 @@ one with `Retain`, mark it revoked in the record of the Suite (`kubectl patch su
 --type=json`, with a `test` of the name at that index of `/status/managedIdentity/realms`, then `add` its `revoked` with
 `true`); for a deleted Suite with `Delete`, remove that entry, as above; then remove the entry of the platform.
 
-A Suite made again under the same name, in the same namespace, takes back the realm that a former Suite of that name kept
-with `Retain`, with its users: that is what `Retain` is for. It records it again, so its own `Delete` deletes it. The owner
-attribute names no UID (F23): a namespace that is given to another team keeps the realms of the Suites of the former one.
+A Suite made again under the same name, in the same namespace, does not take back the realm that a former Suite of that name
+kept with `Retain`: the realm carries the UID of the former Suite (decision I), and only the entry of the cluster admin gives it,
+users included. Once taken, the Suite records it again, so its own `Delete` deletes it.
 
 A client Secret that `v0.11` released with `Retain` (no controller, the label of the Suite) is not the Suite's any more:
-the operator revokes its client but does not delete it. It holds a dead credential: delete it by hand.
+the operator revokes its client in a realm that is the Suite's, but does not delete it. It holds a dead credential once its client
+is revoked (there, or by hand: below): delete it then.
 
 ### Cleaning up by hand
 
@@ -484,7 +766,9 @@ run every read-only check of step 1, and stop if any of them matches:
      --ignore-not-found
    ```
 
-   Keep only the clients with the attribute `<namespace>/<suite>`, and the Secrets of those names with no controller or the
+   Keep only the clients with the attribute `<namespace>/<suite>`, in a realm whose `lasuite.startx.fr/managed` is
+   `<namespace>/<suite>` and whose `lasuite.startx.fr/suite-uid` is absent or the uid that you recorded (else a later Suite of that
+   name took the realm by the entry, and its clients are its own), and the Secrets of those names with no controller or the
    uid that you recorded (add the `<suite>-<client>-oidc` of each extra client; `<suite>-grist-oidc` is there when Grist ran with the flag on). Under `Delete` the Secrets went with the
    Suite; under `Retain` the ones that stay have no controller. A Secret with another controller belongs to someone else:
    keep it.
@@ -502,13 +786,16 @@ run every read-only check of step 1, and stop if any of them matches:
      app behind it would break. Stop also on any identity provider in the realm: `v0.11` configures none, so someone added
      it by hand; its owner decides, and revokes its registration (such as ProConnect) after the delete;
    - check that no Suite `<namespace>/<suite>` exists now (`kubectl -n <namespace> get suites.lasuite.startx.fr <suite>`
-     answers NotFound): the attribute holds no uid, so a Suite made again under that name would take the realm back;
+     answers NotFound): a Suite of that name that exists may use the realm, and a realm of `v0.11` carries no UID, so until
+     the marking of its platform is complete a Suite of that name made before the platform began it may still take it
+     (decision I);
    - keep a copy of the users. A partial export keeps no users and masks the secrets: use a backup of the Keycloak
      database, or an export of the Keycloak CLI (`kc.sh export --realm <realm>`), which the Keycloak documentation runs with
      the server stopped (not verified on the Red Hat build of Keycloak 26). Either copy holds the client secrets and the
      password hashes of the users: treat it as a secret, keep it encrypted, and delete it when it is no longer needed.
 
-   Then check the attribute of the realm once more, and delete it in the console. Under `Retain`, keep the realm.
+   Then check the attribute of the realm once more, and its `lasuite.startx.fr/suite-uid`: absent or the uid that you recorded,
+   else stop (a later Suite of that name took it by the entry). Then delete it in the console. Under `Retain`, keep the realm.
 
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
@@ -1285,7 +1572,8 @@ new database gets its new initial admin disabled too.
   set an expiration before you turn the saving on, or clear the user events after the check (`LOGIN_ERROR` keeps the user name as
   typed, which may be a password typed in the wrong field).
   The next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a healthy
-  external Keycloak, about every 3 minutes on a healthy managed one), so start one first with any harmless annotation of the platform,
+  external Keycloak, about every 3 minutes on a healthy managed one; while the marking of decision I is not complete, every 3
+  minutes on an external one and every 2 minutes on a managed one), so start one first with any harmless annotation of the platform,
   which the operator reconciles on, for example
   `kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck="$(date +%s)" --overwrite`, wait for that pass (about a
   minute), then read `IdentityReady`: it is `False`, with `unauthorized_client` or `invalid_request`, or, once the Secret is

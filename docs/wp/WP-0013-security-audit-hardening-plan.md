@@ -262,6 +262,10 @@ Added on 2026-12-22, from the reviews of `v0.11.3` (user decisions reported by l
       UID) is not affected. "Retain, then re-create" needs the platform admin from `v0.12`: the upgrade guide and the `v0.12`
       notes say it, with B, H and F. Built right after the F20/F24 branch, on its own branch, its plan reviewed by lsn-security
       first.
+  - [ ] `v0.13`: remove the migration window of decision I (lsn-main's point 2 on plan v3, 2026-12-23). From then on, a realm
+        tagged with a Suite and carrying no `lasuite.startx.fr/suite-uid` always counts as kept before `v0.12`, flag or not:
+        `identity.RealmOwnership` loses its `OwnedUnmarked` case and `LegacyEligible`, the marking pass of the `SuitePlatform`
+        and its status `identityStamping` become informational, and identity.md drops the middle row of its table.
 - [ ] A stored external Keycloak URL with `user:password@` (lsn-security, re-check of the F20/F24 branch; pre-existing): the
       CRD pattern of `v0.12` refuses only new writes, and ratcheting keeps an old value, which `Issuer()` and the
       external-Keycloak condition (`suiteplatform_externalkc.go`) still use raw, so it reaches the oidc Secrets of the apps and
