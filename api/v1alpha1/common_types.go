@@ -216,6 +216,13 @@ const (
 	// ReasonRealmConflict: the realm of the Suite exists in Keycloak but was not created by
 	// the operator, which never adopts it.
 	ReasonRealmConflict = "RealmConflict"
+	// ReasonRealmReleased: the realm of the Suite is tagged with its namespace and name, but marked with the UID of another Suite
+	// of that name, which kept it, or kept before v0.12: the operator takes it only with the entry of the cluster admin that the
+	// message gives (decision I).
+	ReasonRealmReleased = "RealmReleased"
+	// ReasonRealmMarkingPending: the realm of the Suite carries no Suite UID, and the platform has not begun to mark the realms
+	// of its Suites on its Keycloak yet: the Suite waits.
+	ReasonRealmMarkingPending = "RealmMarkingPending"
 	// ReasonRevocationPending: clients of a realm that the Suite left wait for the apps that use them to run on the Secrets that
 	// the Suite gives now; the message names them.
 	ReasonRevocationPending = "RevocationPending"

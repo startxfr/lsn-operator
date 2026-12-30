@@ -74,6 +74,8 @@ type Error struct {
 	ProbeUnusable bool
 	// ProbeLogin is set, with Unconfirmed, when the login of the probe was refused: the list said nothing.
 	ProbeLogin bool
+	// Oversized is set by GetRealm only, on the realm that it asked, over the bounds of the operator (RealmOversized).
+	Oversized bool
 	// ProbeForbiddenJSON is set, with ProbeForbidden, when the list of the realms was refused by a 403 with a JSON body: Keycloak's
 	// own refusal of a client that may see no realm. An empty list, or a 403 page, sets ProbeForbidden alone.
 	ProbeForbiddenJSON bool

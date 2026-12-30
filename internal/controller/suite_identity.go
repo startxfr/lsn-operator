@@ -210,9 +210,10 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		// Keycloak answers 409 when the realm is there after all. A probe that got no answer is no answer (the case err != nil).
 		// Recorded, and the record written, before the realm is made: a pass whose last status write conflicts would leave a realm
 		// that no record names, and a deletion right after would leave it with its clients (S3 of lsn-main's review of 11fc4df1).
-		// No write, no realm. Only a confirmed 404 says that the realm is not on this Keycloak (present false).
+		// No write, no realm. Only a confirmed 404 says that the realm is not on this Keycloak (present false). The realm is made
+		// marked with the UID of the Suite (decision I): a Suite made again under the same name never takes it alone.
 		present := !errors.Is(err, keycloak.ErrNotFound)
-		if made, retry, err := r.createRealm(ctx, admin, s, sp, want, present); !made {
+		if made, retry, err := r.createRealm(ctx, admin, s, sp, identity.StampedRealm(name, s), present); !made {
 			return retry, err
 		}
 		deep = true
@@ -222,12 +223,10 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	case err != nil:
 		return r.realmProblem(ctx, s, "cannot read realm "+name, err)
 	default:
-		if why, err := r.realmOwnedBy(ctx, s, sp, name, got.Owner()); err != nil || why != "" {
-			if why != "" {
-				setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, why)
-				return identityRecheck, nil
-			}
-			return 0, err
+		// Ownership, then the mark, then the drift (P2 of lsn-security's design review of decision I): the drift repair writes the
+		// attributes as read, the mark with them.
+		if got, err = r.ownRealm(ctx, admin, s, sp, got); err != nil || got == nil {
+			return identityRecheck, err
 		}
 		if drift := identity.RealmDrift(*got, want); len(drift) > 0 {
 			logf.FromContext(ctx).Info("setting back realm settings changed outside the operator", "realm", name,
@@ -268,20 +267,21 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 	}
 	if err := admin.CreateRealm(ctx, want); err != nil {
 		if errors.Is(err, keycloak.ErrConflict) {
-			r.lookOnlyUnlessOurs(ctx, admin, s, want.Name)
+			r.lookOnlyUnlessOurs(ctx, admin, s, sp, want.Name)
 		}
 		retry, err := r.realmProblem(ctx, s, "cannot create realm "+want.Name, err)
 		return false, retry, err
 	}
 	// The answer to the create is no proof: the realm is read again, and the profile, the flows and the clients go only into a
-	// realm that shows this Suite as its owner (n6 of lsn-main's review of f684f820).
+	// realm that shows this Suite as its owner (n6 of lsn-main's review of f684f820): by the one ownership rule, tagged with the
+	// Suite and marked with its UID (C1 of lsn-security's kit on decision I).
 	got, err := admin.GetRealm(ctx, want.Name)
-	switch {
-	case err != nil:
+	if err != nil {
 		retry, err := r.realmProblem(ctx, s, "cannot read realm "+want.Name+" again after its create", err)
 		return false, retry, err
-	case got.Owner() != identity.Owner(s):
-		r.lookOnlyUnlessOurs(ctx, admin, s, want.Name)
+	}
+	if own, _ := realmOwnership(got, s, sp, s.Status.ManagedIdentity); own != identity.Owned {
+		r.lookOnlyUnlessOurs(ctx, admin, s, sp, want.Name)
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("realm %s answered its "+
 			"create, and read again it does not show this Suite as its owner: the operator writes nothing in it", want.Name))
 		return false, identityRecheck, nil
@@ -292,10 +292,16 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 // lookOnlyUnlessOurs makes the entry of realm in the record of s a look (FromSpec), when Keycloak shows it whole and tagged with
 // another owner: it was recorded only so that it could be made, and it was never the Suite's. A look gives no entry of the platform
 // when the Suite is deleted (lsn-main's review of 319b59d1), while a realm that was the Suite's and was tagged again does (S8 of its
-// review of a979a23f). A read that fails keeps the entry as it is.
-func (r *SuiteReconciler) lookOnlyUnlessOurs(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, name string) {
+// review of a979a23f). A read that fails keeps the entry as it is. Another owner is said by the one ownership rule (C1 of
+// lsn-security's kit on decision I): a realm tagged with the Suite and marked by another Suite of this name, or kept before
+// v0.12 once the marking is complete, is not the Suite's either; one whose marking has not begun keeps its entry.
+func (r *SuiteReconciler) lookOnlyUnlessOurs(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, name string) {
 	got, err := admin.GetRealm(ctx, name)
-	if err != nil || len(got.Attributes) == 0 || got.Owner() == identity.Owner(s) || s.Status.ManagedIdentity == nil {
+	if err != nil || len(got.Attributes) == 0 || s.Status.ManagedIdentity == nil {
+		return
+	}
+	if own, _ := realmOwnership(got, s, sp, s.Status.ManagedIdentity); own != identity.NotOwned {
 		return
 	}
 	rec := s.Status.ManagedIdentity.DeepCopy()
@@ -913,6 +919,45 @@ func mergedAttributes(got, want map[string]string) map[string]string {
 	}
 	maps.Copy(out, want)
 	return out
+}
+
+// ownRealm decides whether got, the realm that the spec of s names, is the Suite's, and marks it with the UID of the Suite when it
+// carries no mark or the cluster admin gave it: it returns the realm as read again, or nil with IdentityReady set when it is not the
+// Suite's. A realm of another Suite or of the operator v0.5 follows realmOwnedBy; one tagged with the Suite follows
+// identity.RealmOwnership.
+func (r *SuiteReconciler) ownRealm(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, got *keycloak.Realm) (*keycloak.Realm, error) {
+	name := got.Name
+	if got.Owner() != identity.Owner(s) {
+		why, err := r.realmOwnedBy(ctx, s, sp, name, got.Owner())
+		if err != nil || why != "" {
+			if why != "" {
+				setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, why)
+			}
+			return nil, err
+		}
+		// A realm of the operator v0.5 that the cluster admin gave this Suite: tagged and marked with it at once.
+	} else {
+		switch own, mark := realmOwnership(got, s, sp, s.Status.ManagedIdentity); {
+		case own == identity.Owned:
+			return got, nil
+		case own == identity.MarkingNotBegun:
+			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmMarkingPending, markingPendingMessage(sp, name))
+			return nil, nil
+		case own == identity.NotOwned && !takesReleased(s, sp, name, mark):
+			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmReleased, releasedMessage(s, sp, name, mark))
+			return nil, nil
+		case own == identity.NotOwned:
+			logf.FromContext(ctx).Info("taking a realm that another Suite of this name kept: the cluster admin gave it", "realm",
+				name, "formerSuiteUID", mark)
+		}
+	}
+	marked, err := markRealm(ctx, admin, got, s)
+	if err != nil {
+		_, err = r.realmProblem(ctx, s, "cannot mark realm "+name+" with the UID of the Suite", err)
+		return nil, err
+	}
+	return marked, nil
 }
 
 // realmOwnedBy tells why the realm of a Suite, tagged with owner, is not the Suite's.

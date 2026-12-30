@@ -127,6 +127,12 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 		// the fields that it does not know without making anything of them.
 		resp, err := c.gc.RestyClient().R().SetContext(withBounds(ctx, realmBounds)).SetAuthToken(token).
 			Get(c.base + "/admin/realms/" + url.PathEscape(name))
+		if ue := (*unusableError)(nil); errors.As(err, &ue) && ue.objectOverBounds {
+			// One JSON object in a 200 over the bounds of the read of this realm: the name inside a body that the bound cut cannot be
+			// read, and the realm is the one of the URL asked (M3 of the reviews of decision I, round 1). Still ErrUnusable.
+			return &Error{Op: op, Unusable: true, Oversized: true, Message: "keycloak gave an answer " +
+				"that the operator does not read (over its bounds, compressed, or not JSON)"}
+		}
 		if err != nil {
 			return err
 		}
@@ -141,12 +147,13 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 				AdminNotFound: resp.StatusCode() == http.StatusNotFound && msg == realmNotFoundText}
 		}
 		var r readRealm
-		if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.Realm != name ||
-			len(r.Attributes) > maxRealmAttributes {
-			// A 200 that is not the realm asked for (another realm, an empty object, too many attributes), or a 2xx that is not a
+		decoded := resp.StatusCode() == http.StatusOK && json.Unmarshal(resp.Body(), &r) == nil && r.Realm == name
+		if !decoded || len(r.Attributes) > maxRealmAttributes {
+			// A 200 that is not the realm asked for (another realm, an empty object), or a 2xx that is not a
 			// 200, is no realm: never one without attributes, which a reader could take for a realm that it may not view
 			// (lsn-security on decision I). Neither a 404 nor a 403.
-			return &Error{Op: op, Status: resp.StatusCode(), Message: "the answer is not realm " + name}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "the answer is not realm " + name,
+				Oversized: decoded} // the realm asked, with more attributes than the operator reads
 		}
 		out = &Realm{Name: r.Realm, DisplayName: r.DisplayName, DisplayNameHTML: r.DisplayNameHTML, Enabled: r.Enabled,
 			SSLRequired:         r.SSLRequired,
@@ -157,6 +164,16 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 		return nil
 	})
 	return out, c.confirmNotFound(ctx, err, name, true)
+}
+
+// RealmOversized tells an answer of GetRealm for the realm asked over the bounds of the operator: a 200 that decodes as that realm
+// with more than 512 attributes, or a JSON object in a 200 over the bounds of the read of a realm (more than its size, its 5000
+// JSON values, or a key over its length; still ErrUnusable). Such an object, at the URL of a realm, counts as that realm: its name
+// is not read. Only GetRealm sets it. The operator can neither use nor mark such a realm (M3 of the reviews of decision I, round
+// 1). A page, a body that is not JSON, a 2xx that is not a 200 or a 200 that decodes as another realm is never one.
+func RealmOversized(err error) bool {
+	var kerr *Error
+	return errors.As(err, &kerr) && kerr.Oversized
 }
 
 // readRealm is the part of a realm that the operator reads.

@@ -25,6 +25,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/access"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -36,6 +37,38 @@ var allProviders = platform.StaticProviders{"cnpg": true, "opensearch-operator":
 // everywhere.
 func s3Allowing(_ context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
 	return infra.S3Bucket{Exists: true, CORS: []infra.CORSRule{{AllowedOrigins: []string{"*"}, AllowedMethods: []string{"PUT"}}}}, nil
+}
+
+// syncHoldNotBootstrapped is the error of the deletion pass of a Suite whose platform has no operator client (envtest has no
+// Keycloak), while the flag IdentitySyncRevoked is unset (waitForAdmin, M2 of round 4 of decision I).
+const syncHoldNotBootstrapped = "clean up the identity of the Suite: the identity sync client of Messages is not revoked yet: " +
+	"the operator client is not bootstrapped"
+
+// releaseThroughTheSyncHold is the deletion pass of a deleted Suite with no record, on a platform with managed realms and no
+// operator client (no Keycloak in envtest). It fails unless the first pass holds the Suite with exactly the reason "the operator
+// client is not bootstrapped" (M2: the identity sync client of Messages may be left in the realm of its spec), the Suite and its
+// finalizer still there. The Suite has no record (asserted): the passes of these specs make no realm. So the helper writes, in the
+// status of the live Suite, a record with no realm on the Keycloak of the platform (its UID and KeycloakKey, the record that
+// fallbackRecord takes the flag from) with IdentitySyncRevoked set, as a revoke would. The next pass must release the Suite: it is
+// gone. Adapted (round 5): before M2, such a Suite was released on the first pass.
+func releaseThroughTheSyncHold(ctx context.Context, r *SuiteReconciler, key client.ObjectKey) {
+	GinkgoHelper()
+	req := reconcile.Request{NamespacedName: key}
+	_, err := r.Reconcile(ctx, req)
+	Expect(err).To(MatchError(syncHoldNotBootstrapped), "the deletion must hold on the identity sync client (M2)")
+	s := &lasuitev1alpha1.Suite{}
+	Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+	Expect(s.DeletionTimestamp).NotTo(BeNil())
+	Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeTrue())
+	Expect(s.Status.ManagedIdentity).To(BeNil(), "the Suite of these specs starts with no record")
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	Expect(k8sClient.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp)).To(Succeed())
+	s.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
+		IdentitySyncRevoked: true}
+	Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+	_, err = r.Reconcile(ctx, req)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &lasuitev1alpha1.Suite{}))).To(BeTrue(), "released once the flag is set")
 }
 
 func suiteReconciler(providers platform.ProviderChecker) *SuiteReconciler {
@@ -87,16 +120,22 @@ var _ = Describe("Suite controller", func() {
 		})
 	}
 
-	// createSuite creates a Suite on a platform; on cleanup it deletes it through the reconciler.
-	createSuite := func(name, platformName string) {
+	// createSuite creates a Suite on a platform; on cleanup it deletes it through the reconciler. held says whether that deletion
+	// holds on the identity sync client of Messages first (releaseThroughTheSyncHold, M2 of decision I); otherwise the first pass
+	// releases it, with no error.
+	createSuite := func(name, platformName string, held bool) {
 		GinkgoHelper()
 		s := newSuite(name)
 		s.Spec.PlatformRef.Name = platformName
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed())
-			_, err := suiteReconciler(allProviders).
-				Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+			r := suiteReconciler(allProviders)
+			if held {
+				releaseThroughTheSyncHold(ctx, r, client.ObjectKeyFromObject(s))
+				return
+			}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
 			Expect(err).NotTo(HaveOccurred())
 		})
 	}
@@ -146,8 +185,7 @@ var _ = Describe("Suite controller", func() {
 		}
 		DeferCleanup(func() {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, suite))).To(Succeed())
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
+			releaseThroughTheSyncHold(ctx, r, key)
 		})
 
 		By("a namespace without the label of the platform")
@@ -202,8 +240,7 @@ var _ = Describe("Suite controller", func() {
 		key := client.ObjectKey{Namespace: tenantNS, Name: "ctl-guard"}
 		DeferCleanup(func() {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, suite))).To(Succeed())
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
+			releaseThroughTheSyncHold(ctx, r, key)
 		})
 		pass := func() *lasuitev1alpha1.Suite {
 			GinkgoHelper()
@@ -255,7 +292,7 @@ var _ = Describe("Suite controller", func() {
 	})
 
 	It("is Degraded while its SuitePlatform does not exist", func() {
-		createSuite("ctl-orphan", "ctl-missing")
+		createSuite("ctl-orphan", "ctl-missing", false)
 		s := reconcileSuite("ctl-orphan")
 		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeTrue())
 		Expect(s.Status.ObservedGeneration).To(Equal(s.Generation))
@@ -269,7 +306,7 @@ var _ = Describe("Suite controller", func() {
 	It("goes on when the egress policy is refused for good: no error, a retry within a minute, the same transition time of its condition", func() {
 		createPlatform("ctl-egr")
 		reconcilePlatform("ctl-egr")
-		createSuite("ctl-egs", "ctl-egr")
+		createSuite("ctl-egs", "ctl-egr", true)
 		DeferCleanup(func() {
 			Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(testNamespace),
 				client.MatchingLabels(infra.PolicyLabels("ctl-egs")))).To(Succeed())
@@ -314,7 +351,7 @@ var _ = Describe("Suite controller", func() {
 
 	It("is Progressing until its SuitePlatform is Available, then Available", func() {
 		createPlatform("ctl-later")
-		createSuite("ctl-wait", "ctl-later")
+		createSuite("ctl-wait", "ctl-later", true)
 		// No app, so no infrastructure to wait for: this spec follows the platform only.
 		noApps := &lasuitev1alpha1.Suite{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-wait"}, noApps)).To(Succeed())
@@ -339,7 +376,7 @@ var _ = Describe("Suite controller", func() {
 		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, s3))).To(Succeed())
 		createPlatform("ctl-wait-quiet")
 		reconcilePlatform("ctl-wait-quiet")
-		createSuite("ctl-quiet", "ctl-wait-quiet")
+		createSuite("ctl-quiet", "ctl-wait-quiet", true)
 		key := client.ObjectKey{Namespace: testNamespace, Name: "ctl-quiet"}
 		for range 2 {
 			reconcileSuite("ctl-quiet")
@@ -394,7 +431,7 @@ var _ = Describe("Suite controller", func() {
 		// from a stale cache (version v1) must not overwrite what another pass stored (version v2).
 		createPlatform("ctl-stale")
 		reconcilePlatform("ctl-stale")
-		createSuite("ctl-stale", "ctl-stale")
+		createSuite("ctl-stale", "ctl-stale", true)
 		key := client.ObjectKey{Namespace: testNamespace, Name: "ctl-stale"}
 		stale := reconcileSuite("ctl-stale")
 		stored := stale.DeepCopy()
@@ -423,7 +460,7 @@ var _ = Describe("Suite controller", func() {
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonComponentNotReady, "fake: not ready")
 		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
 
-		createSuite("ctl-follow", "ctl-bad")
+		createSuite("ctl-follow", "ctl-bad", false)
 		s := reconcileSuite("ctl-follow")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
 
@@ -438,7 +475,7 @@ var _ = Describe("Suite controller", func() {
 	It("reports the providers of its managed components", func() {
 		createPlatform("ctl-prov")
 		reconcilePlatform("ctl-prov")
-		createSuite("ctl-prov", "ctl-prov")
+		createSuite("ctl-prov", "ctl-prov", true)
 		s := reconcileSuite("ctl-prov")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 

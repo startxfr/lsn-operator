@@ -76,6 +76,10 @@ type SuitePlatformReconciler struct {
 	// roleReadds records when the Keycloak role was last put back in an existing
 	// CloudNativePG cluster, by platform UID.
 	roleReadds sync.Map
+	// stampPasses records the last marking pass that read the realms of a platform, by platform UID (stampMemo): at most one pass
+	// per stampingRetry while the marking is incomplete (S2 of the reviews of decision I, round 1). An entry goes once the marking
+	// is complete, on a change of Keycloak or of the first start, and when the platform is deleted.
+	stampPasses sync.Map
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch;update;patch
@@ -115,6 +119,9 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 	}
+	// The first start of decision I, before anything that may stop the pass (a platform that waits at the upgrade, a namespace
+	// refused, a Keycloak not ready), whatever the platform does with the realms: it calls no Keycloak, and never fails the pass.
+	firstRetry := r.ensureFirstStart(ctx, sp)
 
 	detected, err := platform.Resolve(ctx, r.Detector, sp.Spec.Platform)
 	if err != nil {
@@ -140,7 +147,7 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		s3Retry = s3OpenRetry
 	}
 	result, refused, err := r.ensureNamespace(ctx, sp)
-	result.RequeueAfter = sooner(result.RequeueAfter, s3Retry)
+	result.RequeueAfter = sooner(sooner(result.RequeueAfter, s3Retry), firstRetry)
 	if refused {
 		return result, r.updateStatus(ctx, sp, statusBefore, err)
 	}
@@ -155,6 +162,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		var identity string
 		var retry, identityRetry time.Duration
 		identity, identityRetry, err = r.checkIdentity(ctx, sp)
+		if err == nil {
+			// The marking of the realms of decision I: it never fails the pass.
+			identityRetry = sooner(identityRetry, r.reconcileStamping(ctx, sp))
+		}
 		var search, tls string
 		var searchRetry time.Duration
 		if err == nil {
@@ -351,10 +362,14 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 // reconcileDelete removes the finalizer once no Suite references the platform. The
 // platform namespace is kept.
 func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (ctrl.Result, error) {
+	r.stampPasses.Delete(sp.UID)
 	if !controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 	statusBefore := sp.Status.DeepCopy()
+	// A platform that is being deleted when v0.12 starts writes its starts too, with their list rules and no Keycloak call: else the
+	// deletions of its Suites wait for the marking to begin while it waits for them (B4 of lsn-security's reviewer B on 7150abd4).
+	retry := sooner(r.ensureFirstStart(ctx, sp), r.reconcileStamping(ctx, sp)) // item 6 of round 4: tried again on a failure
 	suites, err := suitesOf(ctx, r.Client, sp.Name)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -362,7 +377,7 @@ func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasui
 	if len(suites) > 0 {
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonInUse,
 			"deletion waits for the Suites that reference this platform: "+strings.Join(suites, ", "))
-		return ctrl.Result{}, r.updateStatus(ctx, sp, statusBefore, nil)
+		return ctrl.Result{RequeueAfter: retry}, r.updateStatus(ctx, sp, statusBefore, nil)
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, sp, false)
 }

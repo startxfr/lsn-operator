@@ -37,7 +37,7 @@ var tag42Paragraphs = map[string]struct{ start, end, digest string }{
 	"Cleaning up by hand": {
 		start:  "### Cleaning up by hand",
 		end:    "## Keycloak over HTTPS inside the cluster (OpenShift)",
-		digest: "430c60717acfd84e26c46fb7ed166b61e4aba0e6ff6fe43377ade2f8090a83e1",
+		digest: "664f133448353676bc7d0dac2c2db22045e7c7bee2e5d28141e256b1e2ce5bda",
 	},
 	"the realmManagement None steps": {
 		start:  "**On a platform that no longer manages the realms**",

@@ -63,9 +63,15 @@ func TestRevB25TheWarningsOfThisKeycloakKeepTheirRevoke(t *testing.T) {
 		residualUnreachable: "the namespace is being deleted and Keycloak cannot be reached",
 		residualNotManaged:  "the platform no longer manages the realms",
 	} {
+		// Adapted (S2 of round 4 of decision I): the Warning of a look asks the owner of the realm, which may be another team's, and
+		// never names an act there; the entry of a followed realm keeps its revoke.
 		for _, w := range revb25Warnings(t, reason, why) {
-			if !strings.Contains(w, "revoke") || strings.Contains(w, residualElsewhere) {
-				t.Errorf("%s: a Warning of this Keycloak without its revoke: %q", reason, w)
+			act := "revoke"
+			if strings.HasPrefix(w, "Warning IdentityNotChecked ") {
+				act = "ask the owner of each realm"
+			}
+			if !strings.Contains(w, act) || strings.Contains(w, residualElsewhere) {
+				t.Errorf("%s: a Warning of this Keycloak without its act (%s): %q", reason, act, w)
 			}
 		}
 	}

@@ -163,7 +163,8 @@ func TestRevB24TheAPIDocOfTheResidualsGivesNoStepOnAnotherKeycloak(t *testing.T)
 			t.Fatal(err)
 		}
 		text := strings.Join(strings.Fields(strings.NewReplacer("//", " ", "<br />", " ").Replace(string(raw))), " ")
-		i := strings.Index(text, "IdentityResiduals is what Suites that are deleted left")
+		// Adapted (N3 of round 4 of decision I): the doc now opens on what Suites left, deleted ones and live ones.
+		i := strings.Index(text, "IdentityResiduals is what Suites left in the Keycloak of this platform")
 		if i < 0 {
 			t.Fatalf("%s: no doc of identityResiduals", p)
 		}

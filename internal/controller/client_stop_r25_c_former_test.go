@@ -50,6 +50,9 @@ var (
 			"its data, or the same user and password there), change that password.",
 		"so whoever holds the former copy, its database or its backups can sign tokens that the live realms accept, and log in as " +
 			"those clients, until they are rotated here.",
+		// Read on round 6 by lsn-main and lsn-security: a residual for the owner of the former Keycloak, no act there.
+		"after a change of keycloak, the clients left in the realms of the former one are a residual for its owner, as in " +
+			"[cleaning up by hand](#cleaning-up-by-hand).",
 	}
 )
 

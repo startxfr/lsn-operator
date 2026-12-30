@@ -716,8 +716,13 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		controllerutil.AddFinalizer(deleting, lasuitev1alpha1.Finalizer)
 		_, err = waiting.reconcileDelete(ctx, deleting)
 		Expect(err).To(MatchError(errHoldHTTPS))
-		Expect(recorder.Events).To(HaveLen(1))
-		Expect(<-recorder.Events).To(And(ContainSubstring("Warning"), ContainSubstring("RealmDeleteWaiting"), ContainSubstring("nothing is asked of Keycloak")))
+		// Adapted (round 5 of decision I, M2 of round 4): the record leaves IdentitySyncRevoked unset, so the wait also warns
+		// IdentityCleanupWaiting for the identity sync client of Messages, with the fixed class of the HTTPS hold.
+		Expect(recorder.Events).To(HaveLen(2))
+		got := []string{<-recorder.Events, <-recorder.Events}
+		Expect(got).To(ConsistOf(
+			And(ContainSubstring("Warning"), ContainSubstring("RealmDeleteWaiting"), ContainSubstring("nothing is asked of Keycloak")),
+			And(ContainSubstring("Warning"), ContainSubstring("IdentityCleanupWaiting"), ContainSubstring("the HTTPS check holds"))))
 		Expect(controllerutil.ContainsFinalizer(deleting, lasuitev1alpha1.Finalizer)).To(BeTrue())
 		Expect(calls).To(BeEmpty())
 

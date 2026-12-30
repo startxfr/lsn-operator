@@ -320,6 +320,8 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, why)
 		return keycloakPoll, nil
 	}
+	// The realms are marked with the config that has just worked (decision I).
+	stamped := r.stampAfterBootstrap(ctx, sp, target.config)
 	poll := keycloakRecheck
 	switch {
 	case tls.Secret != "" && !identity.HTTPSRecorded(sp):
@@ -356,6 +358,9 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	setTransportCondition(sp, rolledOut, notYet)
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		msg+"; the lsn-operator client works"+withNote(note))
+	if !stamped {
+		poll = sooner(poll, stampingRetry)
+	}
 	return poll, nil
 }
 

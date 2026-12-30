@@ -339,13 +339,14 @@ func boundsOf(ctx context.Context) answerBounds {
 // tells it apart (lsn-main's review of 2cfb85af, S1).
 var ErrUnusable = errors.New("an answer that the operator cannot use")
 
-// unusableError is ErrUnusable with why.
 // unusableError is an answer that the transport refuses to read. overBounds is set only on a JSON list over the bounds of its
 // request (a JSON Content-Type, valid UTF-8 on what was read, a JSON array): a page, a body that is not JSON or not UTF-8, a
-// compressed one or an object is never over its bounds (lsn-security's R11 on ef05e0d1).
+// compressed one or an object is never over its bounds (lsn-security's R11 on ef05e0d1). objectOverBounds is the same for a JSON
+// object in a 200, which only GetRealm reads (M3 of the reviews of decision I, round 1).
 type unusableError struct {
-	why        string
-	overBounds bool
+	why              string
+	overBounds       bool
+	objectOverBounds bool
 }
 
 func (e *unusableError) Error() string { return "keycloak answered " + e.why }
@@ -429,7 +430,8 @@ func verdictOf(status int, ct, encoding string, body []byte, bounds answerBounds
 	switch {
 	case len(body) > bounds.body && success:
 		return false, &unusableError{why: fmt.Sprintf("with more than %d bytes", bounds.body),
-			overBounds: jsonContentType(ct) && jsonArrayStart(body) && validUntilCut(body)}
+			overBounds:       jsonContentType(ct) && jsonArrayStart(body) && validUntilCut(body),
+			objectOverBounds: status == http.StatusOK && jsonContentType(ct) && jsonObjectStart(body) && validUntilCut(body)}
 	case len(body) == 0:
 		return false, nil
 	case !jsonContentType(ct) && success:
@@ -440,7 +442,8 @@ func verdictOf(status int, ct, encoding string, body []byte, bounds answerBounds
 		return false, &unusableError{why: "with a body that is not UTF-8"}
 	case success && jsonValuesOver(body, bounds.values):
 		return false, &unusableError{why: fmt.Sprintf("with more than %d JSON values, a key over %d bytes, or with a body that is not "+
-			"JSON", bounds.values, maxJSONKey), overBounds: jsonArrayStart(body) && json.Valid(body)}
+			"JSON", bounds.values, maxJSONKey), overBounds: jsonArrayStart(body) && json.Valid(body),
+			objectOverBounds: status == http.StatusOK && jsonObjectStart(body) && json.Valid(body)}
 	case success:
 		return true, nil
 	}

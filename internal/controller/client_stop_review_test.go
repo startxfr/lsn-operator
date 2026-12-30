@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"text/template"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -89,8 +90,46 @@ func TestNoneNeverCallsTheAdminAPI(t *testing.T) {
 // platform asks for no timed pass at all, so "the next pass (30 seconds)" is no bound where a stop starts; the stop says that the
 // next pass comes at any moment, and starts one with an annotation before it reads IdentityReady.
 func TestTheStopStartsAPassBeforeItChecks(t *testing.T) {
-	scheme := stopScheme(t)
 	sp := externalPlatform(lasuitev1alpha1.RealmManagementManaged)
+	// Healthy: the marking of decision I is complete on this Keycloak, as after the first passes of a platform. Until then the
+	// platform asks for a pass in keycloakRecheck (TestTheMarkingAsksForAPassUntilItIsComplete).
+	sp.Status.IdentityStamping = &lasuitev1alpha1.IdentityStamping{Key: identity.StampKey(sp),
+		Since: metav1.NewTime(time.Now().Add(-time.Hour)), Complete: true}
+	r, _ := healthyExternalPlatform(t, sp)
+	healthy, err := r.reconcileExternalKeycloak(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healthy != 0 {
+		t.Errorf("a healthy external platform asks for a timed pass in %v: the stop text says none", healthy)
+	}
+	p := stopParagraph(t)
+	if strings.Contains(p, "30 seconds") {
+		t.Errorf("the stop bounds the next pass by 30 seconds: %q", p)
+	}
+	// R3-10 of round 2: the poll while the marking of decision I is open (stampingRetry on a managed Keycloak, keycloakRecheck on an
+	// external one).
+	if stampingRetry.String() != "2m0s" {
+		t.Errorf("stampingRetry is %v: the stop text says 2 minutes", stampingRetry)
+	}
+	for _, want := range []string{"The next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a " +
+		"healthy external Keycloak, about every 3 minutes on a healthy managed one; while the marking of decision I is not " +
+		"complete, every 3 minutes on an external one and every 2 minutes on a managed one), so start one first",
+		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`, wait for that pass (about a " +
+			"minute), then read `IdentityReady`"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q in the stop", want)
+		}
+	}
+	if keycloakRecheck.String() != "3m0s" {
+		t.Errorf("the healthy poll of a managed Keycloak is %v, the stop says 3 minutes", keycloakRecheck)
+	}
+}
+
+// healthyExternalPlatform is a reconciler of the external platform sp whose own client works, with no Suite.
+func healthyExternalPlatform(t *testing.T, sp *lasuitev1alpha1.SuitePlatform) (*SuitePlatformReconciler, client.Client) {
+	t.Helper()
+	scheme := stopScheme(t)
 	marker := "url:" + identity.AdminEndpoint(sp)
 	f := keycloak.NewFake()
 	if _, err := f.CreateClient(context.Background(), keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator-dev",
@@ -103,7 +142,8 @@ func TestTheStopStartsAPassBeforeItChecks(t *testing.T) {
 			Annotations: map[string]string{annotationBootstrapped: marker}},
 			Data: map[string][]byte{keyClientID: []byte("lsn-operator-dev"), keyClientSecret: []byte("fake-own")}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev", Name: "kc-admin"},
-			Data: map[string][]byte{"username": []byte("fake-admin"), "password": []byte("fake")}}).Build()
+			Data: map[string][]byte{"username": []byte("fake-admin"), "password": []byte("fake")}}).
+		WithStatusSubresource(sp).Build()
 	r := &SuitePlatformReconciler{Client: c, Scheme: scheme,
 		NewKeycloakAdmin: func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
 			if cc, ok := cr.(keycloak.ClientCredentials); ok {
@@ -111,27 +151,34 @@ func TestTheStopStartsAPassBeforeItChecks(t *testing.T) {
 			}
 			return f, nil
 		}}
-	healthy, err := r.reconcileExternalKeycloak(context.Background(), sp)
-	if err != nil {
+	return r, c
+}
+
+// TestTheMarkingAsksForAPassUntilItIsComplete: a healthy external platform whose marking of decision I is not complete asks for a
+// pass in keycloakRecheck: its first pass writes the start and marks nothing (C8 of lsn-security's kit), and the next one, which
+// reads that start back, completes it (no Suite here); then it asks for no timed pass.
+func TestTheMarkingAsksForAPassUntilItIsComplete(t *testing.T) {
+	ctx := context.Background()
+	sp := externalPlatform(lasuitev1alpha1.RealmManagementManaged)
+	r, c := healthyExternalPlatform(t, sp)
+	if err := c.Get(ctx, client.ObjectKeyFromObject(sp), sp); err != nil {
 		t.Fatal(err)
 	}
-	if healthy != 0 {
-		t.Errorf("a healthy external platform asks for a timed pass in %v: the stop text says none", healthy)
+	r.ensureFirstStart(ctx, sp) // as the reconcile does, before the Keycloak
+	if after, err := r.reconcileExternalKeycloak(ctx, sp); err != nil || after != keycloakRecheck {
+		t.Fatalf("the first pass: %v %v, want a pass in %v", after, err, keycloakRecheck)
 	}
-	p := stopParagraph(t)
-	if strings.Contains(p, "30 seconds") {
-		t.Errorf("the stop bounds the next pass by 30 seconds: %q", p)
+	if st := sp.Status.IdentityStamping; st == nil || st.Since.IsZero() || st.Complete {
+		t.Fatalf("after the first pass: %+v, want a start, not complete", st)
 	}
-	for _, want := range []string{"The next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a " +
-		"healthy external Keycloak, about every 3 minutes on a healthy managed one), so start one first",
-		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`, wait for that pass (about a " +
-			"minute), then read `IdentityReady`"} {
-		if !strings.Contains(p, want) {
-			t.Errorf("no %q in the stop", want)
-		}
+	if err := c.Status().Update(ctx, sp); err != nil {
+		t.Fatal(err)
 	}
-	if keycloakRecheck.String() != "3m0s" {
-		t.Errorf("the healthy poll of a managed Keycloak is %v, the stop says 3 minutes", keycloakRecheck)
+	if after, err := r.reconcileExternalKeycloak(ctx, sp); err != nil || after != 0 {
+		t.Fatalf("the second pass: %v %v, want no timed pass", after, err)
+	}
+	if !sp.Status.IdentityStamping.Complete {
+		t.Fatal("not complete after the second pass")
 	}
 }
 

@@ -29,6 +29,11 @@ func RealmName(s *lasuitev1alpha1.Suite) string {
 	if s.Spec.Identity.Realm != "" {
 		return s.Spec.Identity.Realm
 	}
+	return DefaultRealmName(s)
+}
+
+// DefaultRealmName is the realm of a Suite whose spec.identity.realm is unset: <namespace>-<name>.
+func DefaultRealmName(s *lasuitev1alpha1.Suite) string {
 	return s.Namespace + "-" + s.Name
 }
 

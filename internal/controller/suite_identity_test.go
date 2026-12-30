@@ -64,6 +64,11 @@ var _ = Describe("Suite realm", func() {
 		}
 		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
 			Status: status, Reason: reason, Message: msg})
+		// The marking of decision I has begun on this Keycloak and is not complete, and began after every Suite of the specs: an
+		// unmarked realm of a Suite is taken as before v0.12. The specs of the marking set their own state.
+		began := metav1.NewTime(time.Now().Add(time.Hour))
+		sp.Status.IdentityStamping = &lasuitev1alpha1.IdentityStamping{Key: identity.StampKey(sp), Since: began}
+		sp.Status.IdentityFirstStart = &began // the status wins over the annotation that the pass of the platform wrote
 		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: identity.OperatorClientSecretName(name)},

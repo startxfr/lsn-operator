@@ -374,7 +374,7 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 		"bc662ce444c07eb81051fe7fd41851cd8de32b00a89a1fca05137857805e738f"},
 	// The end anchor stops before the word "Keycloak", which next to a digest reads as a key to gitleaks (the same text, the same digest).
 	{"identity.md", "To stop the operator", "To stop the operator, in this order:", "At a switch of",
-		"02c107d86d763d55e044d2eb0ac1e739cafb927afa4098c1c57394274894cc9c"},
+		"4e6c971c0c24dae9f4776fcb7ce15cdd70d53b4c759cc7c7fbe6c6f03386a8a6"},
 	// C31 (lsn-main's verdict on 55ee97a5, M8): the paragraph of the mark, read whole; the same span and digest as
 	// TestRevC31TheMarkParagraphIsWhole.
 	{"identity.md", "A mark on the Secret", "A mark on the Secret of the client (`lasuite.startx.fr/legacy-client-pending`)",

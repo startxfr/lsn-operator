@@ -87,21 +87,18 @@ func (r *SuiteReconciler) cleanUpIdentityOf(ctx context.Context, s *lasuitev1alp
 	if live == nil { // gone, made again, or not read (err)
 		return err
 	}
-	rec := live.Status.ManagedIdentity.DeepCopy() // written back only by persistRecord
-	fallback := rec == nil || len(rec.Realms) == 0
-	if fallback {
-		rec = fallbackRecord(live, sp) // live: the flag of the identity sync client too (S7 of lsn-security's review of f684f820)
-	}
+	rec, fallback := deletionRecord(live, sp)
 	work := identityWork(s, rec)
-	if len(work) == 0 {
+	if nothingToCleanUp(s, rec, work) {
 		return nil
 	}
 	realms := make([]string, 0, len(work))
 	look := realmLook{fromSpec: map[string]bool{}, verified: map[string]bool{}}
 	for _, x := range work {
 		realms = append(realms, x.Name)
+		// Every entry FromSpec is a look, whatever its Verified or Kept bits (M1 of round 4, design (a)): only a live read of this
+		// pass that shows it as the Suite's (followShown) holds it.
 		look.fromSpec[x.Name] = x.FromSpec
-		look.verified[x.Name] = x.FromSpec && followedRealm(x)
 	}
 	switch {
 	case !recordsThisKeycloak(rec, sp):
@@ -111,49 +108,52 @@ func (r *SuiteReconciler) cleanUpIdentityOf(ctx context.Context, s *lasuitev1alp
 		return r.leaveOrLook(ctx, s, sp, look, realms, residualNotManaged, "the platform no longer manages the realms")
 	}
 	bounded := cleanupBounded(s, goingSince)
-	// wait holds the Suite for the realms of open that are recorded, or verified as the Suite's; the others are a look.
-	wait := func(open []string, why string, err error) error {
-		switch {
-		case bounded:
-			return r.leaveOrLook(ctx, s, sp, look, open, residualUnreachable, "the namespace is being deleted and "+why)
-		case len(look.held(open)) == 0:
-			r.notChecked(ctx, s, open, why)
-			return nil
-		case err == nil:
-			return errors.New(why)
-		}
-		return err
-	}
-	admin, why, err := r.realmAdmin(ctx, s, sp)
-	switch {
-	case err != nil:
-		return wait(realms, "Keycloak cannot be reached", err)
-	case why != "":
-		r.warn(s, "IdentityCleanupWaiting", "the clients of this Suite are not revoked yet: %s", why)
-		return wait(realms, why, nil)
-	}
+	// left are the entries of this pass so far: a wait past the bound writes them with its own (one entry per realm).
 	var left []residual
+	// wait holds the Suite for the realms of open that are recorded, or verified as the Suite's; the others are a look.
+	waitAs := func(reason string, open []string, why string, err error) error {
+		return r.cleanupWait(ctx, s, sp, look, bounded, reason, open, why, err, left...)
+	}
+	wait := func(open []string, why string, err error) error { return waitAs(residualUnreachable, open, why, err) }
+	admin, why, err := r.realmAdmin(ctx, s, sp)
+	if err != nil || why != "" {
+		class := adminWaitClass(why, err)
+		return r.waitForAdmin(ctx, s, sp, rec, bounded, class, err, func() error {
+			if why == "" {
+				why = keycloakUnreachable
+			} else {
+				r.warn(s, "IdentityCleanupWaiting", "the clients of this Suite are not revoked yet: %s", why)
+			}
+			return wait(realms, why, err)
+		})
+	}
+	left, hold := r.revokeSyncAtDeletion(ctx, admin, s, rec, bounded)
+	var guessedLeft []string
+	defer r.tellGuessedLeft(ctx, s, &guessedLeft)
 	for i, x := range work {
-		open := append(residualRealms(left), realms[i:]...)
-		outcome, shown, err := r.cleanRealm(ctx, admin, s, sp, x)
-		if shown && x.FromSpec && !look.verified[x.Name] {
-			look.verified[x.Name] = true
-			// Written at once, before any return of this pass that holds the Suite (a refused write of the platform entries
-			// included): the next pass may not read the realm (C2 of lsn-security's R11 re-check). A write that fails holds the
-			// Suite: the status is the only place that keeps it.
-			if markVerified(rec, x.Name) {
-				if err := r.persistRecord(ctx, s, rec, x.Name, fallback); err != nil {
-					return fmt.Errorf("record that realm %s is the Suite's: %w", x.Name, err)
-				}
+		open := realms[i:]
+		outcome, shown, err := r.cleanRealm(ctx, admin, s, sp, rec, x)
+		if shown {
+			if err := r.followShown(ctx, s, rec, look, x, fallback); err != nil {
+				return err
 			}
 		}
 		guess := len(look.held([]string{x.Name})) == 0
+		outcome = notTheSuites(outcome, guess)
 		switch {
 		case err != nil && guess:
 			// A look never holds the Suite, nor keeps the realms after it from being asked (S6 of the R11 re-check).
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak gave no verdict on it")
 		case err != nil:
 			return wait(open, "Keycloak did not clean up realm "+x.Name, err)
+		case outcome == cleanupKeptLeft, outcome == cleanupGuessFailed:
+			if err := r.guessedAtDeletion(s, outcome, bounded, x.Name, &guessedLeft); err != nil {
+				return err
+			}
+		case outcome == cleanupNotBegun:
+			if stop, err := r.notBegunAtDeletion(ctx, s, x.Name, guess, bounded, sp, open, waitAs); stop {
+				return err
+			}
 		case guess && (outcome == cleanupRefused || outcome == cleanupUnverified || outcome == cleanupUnseen):
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak refused it, or does not show its owner")
 		default:
@@ -162,22 +162,249 @@ func (r *SuiteReconciler) cleanUpIdentityOf(ctx context.Context, s *lasuitev1alp
 			}
 		}
 	}
-	if len(left) == 0 {
+	switch {
+	case hold != nil:
+		// The identity sync client of Messages holds the Suite once the cleanup of this pass is over (S4 of round 4): the realms are
+		// cleaned up meanwhile, and the entries wait for the release.
+		return hold
+	case len(left) == 0:
 		return nil
 	}
 	return r.leaveResiduals(ctx, s, sp, left, "Keycloak refused to clean them up, or the operator cannot read them with "+
 		"their owner")
 }
 
+// keycloakUnreachable is the class of a deletion with no Admin API client for an error of the login or of the transport.
+const keycloakUnreachable = "Keycloak cannot be reached"
+
+// keycloakFailedClass is the class of a held pass whose Admin API client works and whose call failed: a 5xx, a transport error, no
+// answer, or an answer that the operator cannot use (R2-N1 of round 5). A fixed text: never the error.
+const keycloakFailedClass = "Keycloak did not answer, failed, or gave an answer that the operator cannot use"
+
+// syncWaitText is the Warning IdentityCleanupWaiting of every pass that the identity sync client of Messages holds: the realms where it
+// may be, through cappedNames, and a fixed class (S4 of round 4, R2-N1 of round 5).
+const syncWaitText = "the deletion of this Suite waits: the identity sync client of Messages may be left in the realms %s, and " +
+	"%s; once its namespace goes away, past the bound, it is released (identity.md)"
+
+// adminWaitClass is the fixed reason why a deletion has no Admin API client, for the Warning of the identity sync client of Messages:
+// it names no value of Keycloak, of the tenant or of an error.
+func adminWaitClass(why string, err error) string {
+	switch {
+	case errors.Is(err, errHoldHTTPS):
+		return "the HTTPS check holds"
+	case err != nil:
+		return keycloakUnreachable
+	case why != "":
+		return "the operator client is not bootstrapped"
+	}
+	return keycloakUnreachable
+}
+
+// waitForAdmin is a deletion that has no Admin API client (Keycloak cannot be reached, no Secret of the client of the operator, the
+// hold of HTTPS, or another reason why, of the fixed class): while the flag of the identity sync client of Messages is unset, the
+// realms where it may be hold the Suite until the bound, looks included (M2 of round 4: before, a Suite with looks only, or no realm
+// left, was released with that client live), with a fixed Warning on every pass that holds (never a silent stall); past the bound,
+// the split of syncSplit, then the cleanup wait of the other realms (look).
+func (r *SuiteReconciler) waitForAdmin(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	rec *lasuitev1alpha1.IdentityRecord, bounded bool, class string, err error, look func() error) error {
+	// The flag counts only on a record of this Keycloak (R2-R5-1 of round 5): cleanUpIdentityOf gives no other one here, and a
+	// later change of its order must not make a flag of another Keycloak release the Suite.
+	if rec.IdentitySyncRevoked && recordsThisKeycloak(rec, sp) {
+		return look()
+	}
+	if !bounded {
+		r.warn(s, "IdentityCleanupWaiting", syncWaitText, cappedNames(syncRealms(s, rec)), class)
+		if err != nil {
+			return err
+		}
+		return errors.New("the identity sync client of Messages is not revoked yet: " + class)
+	}
+	if entries := r.syncSplit(ctx, s, rec, syncRealms(s, rec), residualUnreachable); len(entries) > 0 {
+		if err := r.leaveResiduals(ctx, s, sp, entries, "the namespace is being deleted and "+class); err != nil {
+			return err
+		}
+	}
+	return look()
+}
+
+// syncSplit is the release of the realms where the identity sync client of Messages of a deleted Suite may be left (item 1b and S4
+// of round 4): an entry of reason for a recorded realm (an entry of rec without FromSpec), and the Warning, with a line in the log,
+// for any other realm.
+func (r *SuiteReconciler) syncSplit(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord,
+	realms []string, reason string) []residual {
+	recorded := slices.DeleteFunc(slices.Clone(realms), func(n string) bool {
+		i := slices.IndexFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == n })
+		return i < 0 || rec.Realms[i].FromSpec
+	})
+	if other := slices.DeleteFunc(slices.Clone(realms), func(n string) bool { return slices.Contains(recorded, n) }); len(other) > 0 {
+		// Every name, not cappedNames: after the release, this line is the only trace of these realms (A3 of round 6). It is bounded:
+		// the realm of the spec, the default realm and the realms of the record, each name within its bound.
+		logf.FromContext(ctx).Info("the identity sync client of Messages of a deleted Suite may be left in realms that its record "+
+			"does not name: the Suite is released with a Warning, and no entry", "realms", other)
+		r.warn(s, "IdentitySyncNotRevoked", syncNotRevokedText, cappedNames(other))
+	}
+	return allBecause(recorded, reason)
+}
+
+// syncNotRevokedText is the Warning IdentitySyncNotRevoked: that client is a credential that an operator issued, which the operator
+// deletes in every realm that the Suite names on this Keycloak, whoever owns the realm (ruling A of round 2); it tells no act in the
+// realm of another team (S2 of round 4).
+const syncNotRevokedText = "the identity sync client of Messages of this deleted Suite may be left in the realms %s, which its " +
+	"record does not name: the operator could not delete it there; that credential is the operator's, see identity.md, The " +
+	"identity sync client of Messages"
+
+// revokeSyncAtDeletion revokes, when the record does not say that it is gone, the identity sync client of Messages of a deleted Suite
+// in every realm where it may be (syncRealms), without a read of the realm (ruling A of round 2; R3-1 of round 3: before, only the
+// left path revoked it). The verdicts are the classes of the cleanup (S4 of round 4, which replaces S1):
+//   - failed (5xx, a transport error, no answer): hold gives the error that holds the Suite once the cleanup of this pass is over
+//     (user decision D); past the bound, an entry (Unreachable) for a recorded realm, the Warning for any other;
+//   - refused (403): an entry (Forbidden) for a recorded realm, the Warning for any other, and no hold (M7);
+//   - unsure (404 that the operator cannot confirm): as cleanupUnseen, an entry (Forbidden) with IdentityRealmNotConfirmed for a
+//     recorded realm, the Warning for any other, and no hold.
+//
+// A recorded realm is an entry of rec without FromSpec, rec being the record on this Keycloak: no realm is read here, by ruling A.
+func (r *SuiteReconciler) revokeSyncAtDeletion(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	rec *lasuitev1alpha1.IdentityRecord, bounded bool) (left []residual, hold error) {
+	if rec.IdentitySyncRevoked {
+		return nil, nil
+	}
+	out := r.revokeSyncInRealms(ctx, admin, s, syncRealms(s, rec))
+	left = r.syncSplit(ctx, s, rec, out.refused, residualForbidden)
+	for _, x := range r.syncSplit(ctx, s, rec, out.unsure, residualForbidden) {
+		r.warn(s, "IdentityRealmNotConfirmed", realmNotConfirmedText, x.realm)
+		left = append(left, x)
+	}
+	switch {
+	case len(out.failed) == 0:
+	case !bounded:
+		// The same fixed Warning as a pass with no Admin API client (R2-N1 of round 5): every held pass names the realms and a class.
+		r.warn(s, "IdentityCleanupWaiting", syncWaitText, cappedNames(out.failed), keycloakFailedClass+" there")
+		hold = errors.New("the identity sync client of Messages is not revoked yet")
+	default:
+		left = append(left, r.syncSplit(ctx, s, rec, out.failed, residualUnreachable)...)
+	}
+	return left, hold
+}
+
+// realmNotConfirmedText is the Warning IdentityRealmNotConfirmed of a recorded realm that answered 404 to a client that sees no realm.
+const realmNotConfirmedText = "realm %s answered 404 and the list of the realms was refused (the client of the operator sees no " +
+	"realm): the realm is probably gone; check it, then remove its entry of status.identityResiduals; with Delete, its users remain " +
+	"if it still exists (identity.md)"
+
+// tellGuessedLeft says, once per pass, that a deleted Suite left clients in guesses (ruling B of round 2): a fixed Warning and one
+// Info log, and no entry (R3-3 of round 3).
+func (r *SuiteReconciler) tellGuessedLeft(ctx context.Context, s *lasuitev1alpha1.Suite, realms *[]string) {
+	if len(*realms) == 0 {
+		return
+	}
+	logf.FromContext(ctx).Info("clients tagged with the deleted Suite are left in realms that carry no Suite UID: the operator "+
+		"writes nothing there", "realms", cappedNames(*realms))
+	r.warn(s, "IdentityLeftUntouched", "%s", guessedLeftText(*realms))
+}
+
+// followShown follows, as a recorded realm, a realm of the spec that Keycloak showed tagged with the Suite at deletion. It is
+// written at once, before any return of this pass that holds the Suite (a refused write of the platform entries included): the next
+// pass may not read the realm (C2 of lsn-security's R11 re-check). A write that fails holds the Suite: the status is the only place
+// that keeps it.
+func (r *SuiteReconciler) followShown(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord,
+	look realmLook, x lasuitev1alpha1.RecordedRealm, fallback bool) error {
+	if !x.FromSpec || look.verified[x.Name] {
+		return nil
+	}
+	look.verified[x.Name] = true
+	if markVerified(rec, x.Name) {
+		if err := r.persistRecord(ctx, s, rec, x.Name, fallback); err != nil {
+			return fmt.Errorf("record that realm %s is the Suite's: %w", x.Name, err)
+		}
+	}
+	return nil
+}
+
+// guessedAtDeletion is what a guess with clients left, or with no verdict, does to the deletion: no entry, since a team controls
+// this case (R3-3 of round 3), and the Warning of tellGuessedLeft; no verdict holds the Suite until the bound, with a fixed Warning
+// (N2 of round 4).
+func (r *SuiteReconciler) guessedAtDeletion(s *lasuitev1alpha1.Suite, outcome cleanupOutcome, bounded bool, realm string,
+	left *[]string) error {
+	if outcome == cleanupGuessFailed && !bounded {
+		r.warn(s, "IdentityCleanupWaiting", "the deletion of this Suite waits: Keycloak gave no verdict on realm %s, which only its "+
+			"spec names (%s); the operator writes nothing there, and once its namespace goes away, past the bound, it is released "+
+			"with a Warning (identity.md)", realm, keycloakFailedClass)
+		return errors.New("Keycloak gave no verdict on realm " + realm + ", which only the spec of the Suite names")
+	}
+	*left = append(*left, realm)
+	return nil
+}
+
+// notTheSuites maps cleanupNotTheSuites: not the Suite's, with no client of the Suite left to report, a look is done and a followed
+// realm cannot be verified. Any other outcome is as it is.
+func notTheSuites(outcome cleanupOutcome, look bool) cleanupOutcome {
+	switch {
+	case outcome != cleanupNotTheSuites:
+		return outcome
+	case look:
+		return cleanupDone
+	}
+	return cleanupUnverified
+}
+
+// errNotBegunLook holds the deletion of a Suite for a look whose platform has not begun the marking (notBegunAtDeletion).
+var errNotBegunLook = errors.New("the platform has not begun to mark the realms of its Suites")
+
+// notBegunAtDeletion is what a realm of a deleted Suite whose platform has not begun the marking does: never deleted nor taken as
+// the Suite's on a guess, it holds the Suite, and a namespace that goes away releases it with an entry that says why (lsn-security's
+// condition 3 on decision I). A look holds it too: released at once, the clients of a Suite before v0.12 would stay (M5 of round 1);
+// past the bound a look gives no entry but the Warning and a line in the log, and the cleanup goes on (M1 of round 4: R3-3 holds
+// here too). stop ends the pass with err.
+func (r *SuiteReconciler) notBegunAtDeletion(ctx context.Context, s *lasuitev1alpha1.Suite, realm string, guess, bounded bool,
+	sp *lasuitev1alpha1.SuitePlatform, open []string, waitAs func(reason string, open []string, why string, err error) error) (stop bool,
+	err error) {
+	why := "SuitePlatform " + sp.Name + " has not written when it began to mark the realms of its Suites"
+	switch {
+	case guess && bounded:
+		logf.FromContext(ctx).Info("a deleted Suite is released past the bound while its platform has not begun the marking: the "+
+			"realm that only its spec names is left as it is, with no entry", "realm", realm)
+		r.warn(s, "IdentityLeftUntouched", "realm %s, which only the spec of this deleted Suite names, carries no Suite UID and its "+
+			"platform has not begun to mark the realms: the operator wrote nothing there; ask the owner of the realm (identity.md)", realm)
+		return false, nil
+	case guess:
+		// A7 of round 2: a fixed text says why the deletion waits.
+		r.warn(s, "IdentityCleanupWaiting", "the deletion of this Suite waits for SuitePlatform %s to begin marking the realms of "+
+			"its Suites (realm %s carries no Suite UID); once its namespace goes away, past the bound, it is released with a Warning "+
+			"(identity.md)", sp.Name, realm)
+		return true, errNotBegunLook
+	}
+	return true, waitAs(residualMarkingNotBegun, open, why, nil)
+}
+
+// cleanupWait holds a deleted Suite for the realms of open that are recorded, or verified as the Suite's; the others are a look. A
+// Suite whose namespace goes away past the bound (bounded) is released with entries of reason, and the entries done of the pass so far.
+func (r *SuiteReconciler) cleanupWait(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	look realmLook, bounded bool, reason string, open []string, why string, err error, done ...residual) error {
+	switch {
+	case bounded:
+		return r.leaveOrLook(ctx, s, sp, look, open, reason, "the namespace is being deleted and "+why, done...)
+	case len(look.held(open)) == 0:
+		r.notChecked(ctx, s, open, why)
+		if len(done) > 0 {
+			return r.leaveResiduals(ctx, s, sp, done, why)
+		}
+		return nil
+	case err == nil:
+		return errors.New(why)
+	}
+	return err
+}
+
 // cleanRealm cleans up one realm of a deleted Suite: it deletes a realm that the Suite recorded, with Delete, and revokes the
 // clients of the Suite otherwise. shown says that Keycloak showed the realm tagged with the Suite exactly.
 func (r *SuiteReconciler) cleanRealm(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, x lasuitev1alpha1.RecordedRealm) (outcome cleanupOutcome, shown bool, err error) {
+	sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord, x lasuitev1alpha1.RecordedRealm) (outcome cleanupOutcome,
+	shown bool, err error) {
 	if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete && !x.FromSpec {
-		outcome, err = r.deleteRecordedRealm(ctx, admin, s, sp, x.Name)
+		outcome, err = r.deleteRecordedRealm(ctx, admin, s, sp, rec, x.Name)
 		return outcome, false, err
 	}
-	return r.revokeAtDeletion(ctx, admin, s, x.Name)
+	return r.revokeAtDeletion(ctx, admin, s, sp, rec, x.Name)
 }
 
 // outcomeReason is the reason of the entry that an outcome of the cleanup of a followed realm gives, or "" for none.
@@ -188,9 +415,7 @@ func (r *SuiteReconciler) outcomeReason(s *lasuitev1alpha1.Suite, realm string, 
 	case outcome == cleanupUnverified:
 		return residualCannotVerify
 	case outcome == cleanupUnseen:
-		r.warn(s, "IdentityRealmNotConfirmed", "realm %s answered 404 and the list of the realms was refused (the client of the "+
-			"operator sees no realm): the realm is probably gone; check it, then remove its entry of status.identityResiduals; "+
-			"with Delete, its users remain if it still exists (identity.md)", realm)
+		r.warn(s, "IdentityRealmNotConfirmed", realmNotConfirmedText, realm)
 		return residualForbidden
 	case outcome == cleanupKept:
 		// Nothing is left for the cluster admin to revoke: the clients of the Suite are revoked, and the realm stays for the
@@ -243,7 +468,9 @@ func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.
 			}
 		case derived:
 			next = rec.DeepCopy()
-			if stored != nil {
+			// The flag counts only from a stored record of the same Keycloak as the derived one (R2-R5-1 of round 5): a flag-only
+			// record of a former platform or endpoint measured another Keycloak, never this one.
+			if stored != nil && sameKeycloak(stored, next) {
 				next.IdentitySyncRevoked = next.IdentitySyncRevoked || stored.IdentitySyncRevoked
 			}
 		default:
@@ -332,8 +559,9 @@ var ErrCRDsTooOld = errors.New("the CustomResourceDefinitions are older than the
 
 // realmLook tells the realms of a deleted Suite that are followed from the ones that are only a look (C2 of lsn-security's R11
 // re-check): a realm that only the spec names (FromSpec: the left path saves that guess, and fallbackRecord makes it) is a look,
-// unless Keycloak showed it tagged with this Suite exactly. The team chose its name, so a look that fails or is refused is a Warning,
-// never an entry of the platform, and never holds the Suite.
+// whatever its stored Verified or Kept bits, unless a live read of this pass showed it tagged with this Suite exactly (followShown;
+// M1 of round 4, design (a)). The team chose its name, so a look that fails or is refused is a Warning, never an entry of the
+// platform, and never holds the Suite, but for the identity sync client of Messages (waitForAdmin).
 type realmLook struct {
 	fromSpec, verified map[string]bool
 }
@@ -349,16 +577,18 @@ func (l realmLook) held(names []string) []string {
 	return out
 }
 
-// leaveOrLook releases the Suite with the entries reason for the realms of names that are followed, and a Warning for the others.
+// leaveOrLook releases the Suite with the entries reason for the realms of names that are followed, after the entries done of the
+// pass so far, and a Warning for the others.
 func (r *SuiteReconciler) leaveOrLook(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, look realmLook,
-	names []string, reason, why string) error {
+	names []string, reason, why string, done ...residual) error {
 	held := look.held(names)
 	r.notCheckedFor(ctx, s, slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(held, n) }), why,
 		reason)
-	if len(held) == 0 {
+	entries := append(slices.Clone(done), allBecause(held, reason)...)
+	if len(entries) == 0 {
 		return nil
 	}
-	return r.leaveResiduals(ctx, s, sp, allBecause(held, reason), why)
+	return r.leaveResiduals(ctx, s, sp, entries, why)
 }
 
 // notChecked is the Warning for the realms that only the spec of a deleted Suite names and that the operator could not look at.
@@ -378,7 +608,8 @@ func (r *SuiteReconciler) notCheckedFor(ctx context.Context, s *lasuitev1alpha1.
 		return
 	}
 	logf.FromContext(ctx).Info("a realm that only the spec of a deleted Suite names is not looked at", "realms", names, "why", why)
-	act := "revoke its clients there by hand, if any (identity.md)"
+	// The realm may be another team's: no act there, but to ask its owner (S2 of round 4).
+	act := "ask the owner of each realm about the clients of this Suite there, if any (identity.md)"
 	if reason == residualRecordMismatch {
 		act = residualElsewhere
 	}
@@ -407,8 +638,46 @@ func fallbackRecord(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform)
 	if !identity.RealmsManaged(sp) || len(name) > maxRealmNameLength || name == keycloak.MasterRealm {
 		return nil // master is Keycloak's own: never a realm of a Suite (M2 of lsn-main's review of a979a23f)
 	}
-	rec := &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
-		Realms: []lasuitev1alpha1.RecordedRealm{{Name: name, FromSpec: true}}}
+	rec := syncOnlyRecord(s, sp)
+	rec.Realms = []lasuitev1alpha1.RecordedRealm{{Name: name, FromSpec: true}}
+	return rec
+}
+
+// sameKeycloak tells whether two records name the same Keycloak: the same platform UID and the same endpoint, the test of
+// recordsThisKeycloak (identity.RecordOn) between two records.
+func sameKeycloak(a, b *lasuitev1alpha1.IdentityRecord) bool {
+	return a.PlatformUID == b.PlatformUID && a.Endpoint == b.Endpoint
+}
+
+// deletionRecord is the record that the deletion of live works on, and whether it is derived from the spec (fallback): the record
+// as read live (written back only by persistRecord), or, when it names no realm, fallbackRecord (live: the flag of the identity
+// sync client too, S7 of lsn-security's review of f684f820). A realm of the spec that is master or over its bound gives no realm to
+// look at, but the identity sync client of Messages may be in the default realm of the Suite (R5-1 of round 5): a record with no
+// realm keeps the hold of M2 on it. A platform that does not manage the realms stays a release with nothing said (the v0.12 item of
+// the D4 finding).
+func deletionRecord(live *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) (*lasuitev1alpha1.IdentityRecord, bool) {
+	rec := live.Status.ManagedIdentity.DeepCopy()
+	if rec != nil && len(rec.Realms) > 0 {
+		return rec, false
+	}
+	rec = fallbackRecord(live, sp)
+	if rec == nil && identity.RealmsManaged(sp) {
+		rec = syncOnlyRecord(live, sp)
+	}
+	return rec, true
+}
+
+// nothingToCleanUp tells that a deletion has nothing left to clean up: no realm to work on, and the identity sync client of
+// Messages is gone everywhere (R3-1 of round 3: a record whose realms are all revoked may still hold that client), or can be in no
+// realm.
+func nothingToCleanUp(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord, work []lasuitev1alpha1.RecordedRealm) bool {
+	return len(work) == 0 && (rec == nil || rec.IdentitySyncRevoked || len(syncRealms(s, rec)) == 0)
+}
+
+// syncOnlyRecord is a record with no realm on the Keycloak of sp, with the flag of the identity sync client of Messages that the
+// record of s on that Keycloak holds, if any.
+func syncOnlyRecord(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) *lasuitev1alpha1.IdentityRecord {
+	rec := &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp)}
 	if old := s.Status.ManagedIdentity; old != nil && recordsThisKeycloak(old, sp) {
 		rec.IdentitySyncRevoked = old.IdentitySyncRevoked
 	}
@@ -464,16 +733,40 @@ const (
 	// cleanupUnseen: the realm answered 404 and Keycloak refused the list of the realms (keycloak.RealmListRefused): a refusal,
 	// with a text of its own.
 	cleanupUnseen
+	// cleanupKeptLeft: the realm is a guess with no Suite UID (guessedRealm), and clients of the Suite are left there: an entry, and
+	// nothing written (ruling B of the reviews of decision I, round 2).
+	cleanupKeptLeft
+	// cleanupGuessFailed: Keycloak gave no verdict on a guess (its read or the list of its clients failed): it holds the Suite until
+	// the bound, then the Suite is released with a Warning (R3-3 of round 3).
+	cleanupGuessFailed
+	// cleanupNotTheSuites: the realm is tagged with the Suite and marked with another UID: a look of it is done, with no report; a
+	// followed realm cannot be verified.
+	cleanupNotTheSuites
+	// cleanupNotBegun: the realm is tagged with the Suite and carries no Suite UID, and the platform has not begun to mark the
+	// realms on its Keycloak: no verdict; the Suite waits (decision I).
+	cleanupNotBegun
 )
 
 // revokeAtDeletion revokes every client of a deleted Suite in a realm, the kept ones too, and deletes their Secrets once they are
 // gone. verified says that Keycloak showed the realm tagged with the Suite exactly. An error is to retry.
 func (r *SuiteReconciler) revokeAtDeletion(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	realm string) (cleanupOutcome, bool, error) {
-	res := r.revokeIn(ctx, admin, s, realm, nil, "", true)
+	sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord, realm string) (cleanupOutcome, bool, error) {
+	res := r.revokeIn(ctx, admin, s, sp, rec, realm, nil, "", true)
 	switch {
+	case res.guessed && res.clientsLeft:
+		return cleanupKeptLeft, false, nil
+	case res.guessed && res.refused:
+		return cleanupRefused, false, nil // a refusal is a verdict: the Warning of a look, and the Suite goes (S4 of round 4)
+	case res.guessed && res.failed:
+		return cleanupGuessFailed, false, nil
+	case res.guessed && (res.done || res.strange):
+		return cleanupDone, false, nil // a guess that is not the Suite's, with nothing of it left there (R3-4 of round 3)
+	case res.markedOther:
+		return cleanupNotTheSuites, false, nil
 	case res.strange:
 		return cleanupUnverified, false, nil // a look gives no entry (the caller), a followed realm CannotVerify
+	case res.notBegun:
+		return cleanupNotBegun, false, nil
 	case res.unseen:
 		return cleanupUnseen, false, nil
 	case res.refused:
@@ -494,7 +787,7 @@ func (r *SuiteReconciler) revokeAtDeletion(ctx context.Context, admin keycloak.A
 // own on it) keeps it, and only the clients of this Suite go (user decision G); a Suite of the same namespace that only names it
 // manages nothing there (RealmConflict) and keeps nothing. A Suite of another namespace keeps nothing either, and it is said (D1).
 func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, realm string) (cleanupOutcome, error) {
+	sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord, realm string) (cleanupOutcome, error) {
 	log := logf.FromContext(ctx).WithValues("realm", realm)
 	got, err := admin.GetRealm(ctx, realm)
 	switch {
@@ -515,6 +808,16 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 		log.Info("the realm of a deleted Suite is not tagged with the Suite: it is left alone", "owner", capText(got.Owner()))
 		return cleanupUnverified, nil
 	}
+	switch own, _ := realmOwnership(got, s, sp, rec); own {
+	case identity.NotOwned:
+		// Tagged with the Suite and marked by another Suite of this name (decision I), or kept before v0.12 once the marking is
+		// complete: not the Suite's. Nothing is deleted or revoked, and the cluster admin is told, as for S8.
+		log.Info("the realm of a deleted Suite is not the Suite's: it is left alone",
+			"marked", got.Attributes[identity.StampAttribute] != "")
+		return cleanupUnverified, nil
+	case identity.MarkingNotBegun:
+		return cleanupNotBegun, nil
+	}
 	near, far, err := r.realmUsers(ctx, s, sp, realm)
 	if err != nil {
 		return cleanupDone, err
@@ -523,7 +826,7 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 		log.Info("the realm of a deleted Suite is kept: other Suites of its namespace use it", "suites", near)
 		r.warn(s, "RealmKept", "realm %s is not deleted: %d other Suites of this namespace use it (the operator log names them); "+
 			"only the clients of this Suite are revoked", realm, len(near))
-		if outcome, _, err := r.revokeAtDeletion(ctx, admin, s, realm); err != nil || (outcome != cleanupDone && outcome != cleanupOwnedNoRecord) {
+		if outcome, _, err := r.revokeAtDeletion(ctx, admin, s, sp, rec, realm); err != nil || (outcome != cleanupDone && outcome != cleanupOwnedNoRecord) {
 			return outcome, err
 		}
 		return cleanupKept, nil
@@ -634,7 +937,10 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 	base, next := sp.DeepCopy(), sp.DeepCopy()
 	now := metav1.Now()
 	entries := make([]lasuitev1alpha1.IdentityResidual, 0, len(left)+len(sp.Status.IdentityResiduals))
-	for _, x := range left {
+	for i, x := range left {
+		if slices.ContainsFunc(left[:i], func(y residual) bool { return y.realm == x.realm }) {
+			continue // one entry per realm, the first reason (a nit of round 4: the bounded list is shared)
+		}
 		entries = append(entries, lasuitev1alpha1.IdentityResidual{Suite: identity.Owner(s), Realm: x.realm, Reason: x.reason, Time: now})
 	}
 	for _, e := range sp.Status.IdentityResiduals {
@@ -728,7 +1034,7 @@ func (r *SuiteReconciler) residualsWhenNotEnrolledOf(ctx context.Context, s *las
 	work := identityWork(s, rec)
 	realms := make([]string, 0, len(work))
 	for _, x := range work {
-		if followedRealm(x) { // a look gives no entry (S7 of the R11 re-check)
+		if !x.FromSpec { // a guess gives no entry, whatever its Verified or Kept bits (S7 of the R11 re-check, M1 of round 4)
 			realms = append(realms, x.Name)
 		}
 	}

@@ -28,7 +28,7 @@ const (
 // under the same name may point at another Keycloak) and the same Keycloak (KeycloakKey: the same URL may be a Keycloak that was
 // built again, and a managed one is not an external one). A record that names another one is never acted on (C1 of lsn-security).
 func recordsThisKeycloak(rec *lasuitev1alpha1.IdentityRecord, sp *lasuitev1alpha1.SuitePlatform) bool {
-	return rec != nil && rec.PlatformUID == sp.UID && rec.Endpoint == identity.KeycloakKey(sp)
+	return identity.RecordOn(rec, sp) != nil
 }
 
 // recordRealm records that the operator manages the realm of a Suite on the Keycloak of its platform. It is called once the pass
@@ -91,8 +91,17 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 	}
 	if len(rec.Realms) >= maxRecordedRealms {
 		// Only a realm whose clients are all revoked, and none kept, makes room: the record of the others is what lets the
-		// operator revoke them later.
+		// operator revoke them later. While the identity sync client of Messages is not shown gone everywhere, no realm makes room:
+		// it may live in a revoked realm, and syncRealms asks only the realms of the record (M3 of round 4). The realm waits,
+		// with the Warning, for the pass that sets the flag.
 		j := slices.IndexFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Revoked && len(x.Kept) == 0 })
+		if j >= 0 && !rec.IdentitySyncRevoked {
+			r.warn(s, "IdentityRecordFull", "the record of the realms of this Suite is full, and the identity sync client of "+
+				"Messages may still be in one of its revoked realms: realm %s is recorded once the operator has deleted that "+
+				"client everywhere (identity.md)", realm)
+			s.Status.ManagedIdentity = rec
+			return nil
+		}
 		if j < 0 {
 			r.warn(s, "IdentityRecordFull", "the record of the realms of this Suite is full: realm %s is not recorded, and the "+
 				"operator will neither revoke its clients nor delete it (identity.md)", realm)
@@ -106,15 +115,16 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 	return nil
 }
 
-// unrevokedRealms are the names of the realms of a record whose clients are not all revoked, or that keep clients, but the realm
-// except.
+// unrevokedRealms are the names of the recorded realms of a record (no entry FromSpec) whose clients are not all revoked, or that
+// keep clients, but the realm except. An entry FromSpec is a guess whatever its Verified or Kept bits: it never gets an entry of the
+// platform (M1 of round 4, design (a); R3-3 of round 3).
 func unrevokedRealms(rec *lasuitev1alpha1.IdentityRecord, except string) []string {
 	if rec == nil {
 		return nil
 	}
 	var out []string
 	for _, x := range rec.Realms {
-		if x.Name != except && followedRealm(x) && (!x.Revoked || len(x.Kept) > 0) {
+		if x.Name != except && !x.FromSpec && (!x.Revoked || len(x.Kept) > 0) {
 			out = append(out, x.Name)
 		}
 	}

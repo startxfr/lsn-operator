@@ -57,6 +57,9 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		// The URL capped: a URL of 2048 characters, multi-byte ones included, never pushes the note out (S1 of lsn-main's verdict on 55ee97a5).
 		fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", capText(e.URL), withNote(note)))
+	if !r.stampAfterBootstrap(ctx, sp, cfg) { // the realms are marked with the config that has just worked (decision I)
+		return keycloakRecheck, nil
+	}
 	if note != "" {
 		// Work is left (the old shared client of v0.5 is still to be deleted): look again, nothing else wakes the platform.
 		return keycloakRecheck, nil

@@ -54,6 +54,16 @@ type leftResult struct {
 	// unseen: Keycloak answered 404 for the realm and refused the list of the realms (keycloak.RealmListRefused): the realm is
 	// probably gone, and that cannot be confirmed. No verdict: nothing is done for good, and the next pass asks again.
 	unseen bool
+	// notBegun: the realm is tagged with the Suite and carries no Suite UID, and the platform has not begun to mark the realms on
+	// its Keycloak: no verdict either (decision I).
+	notBegun bool
+	// guessed: with strange, the realm is a guess (guessedRealm) tagged with the Suite and with no Suite UID, in the window or kept
+	// before v0.12: nothing is written there; clientsLeft says that a read-only list showed clients tagged with the Suite there,
+	// the identity sync client of Messages apart (ruling B of the reviews of decision I, round 2).
+	guessed, clientsLeft bool
+	// markedOther: with strange, the realm is tagged with the Suite and marked with another UID: a look of it is done, with no
+	// report (ruling B).
+	markedOther bool
 }
 
 // reconcileLeftIdentity revokes the clients that a Suite has in the realms that the operator managed for it and that it no longer
@@ -160,7 +170,7 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 			setLeftoverOrKept(s, names, managed, "", "")
 			return 0, nil
 		}
-		r.leftWithoutAdmin(ctx, s, sp, names, gate)
+		r.leftWithoutAdmin(ctx, s, sp, rec, names, gate)
 		return 0, nil
 	}
 	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); c == nil ||
@@ -213,11 +223,18 @@ func (r *SuiteReconciler) revokePending(ctx context.Context, admin keycloak.Admi
 		if managed == "" {
 			keepIssuer = identity.Issuer(sp, x.Name)
 		}
-		res := r.revokeIn(ctx, admin, s, x.Name, gate, keepIssuer, managed == "")
+		res := r.revokeIn(ctx, admin, s, sp, rec, x.Name, gate, keepIssuer, managed == "")
 		if res.strange {
-			if followedRealm(*x) {
+			switch {
+			case res.guessed && res.clientsLeft:
+				// A guess with no Suite UID, and clients of the Suite are left there: the record keeps it, IdentityLeftover says so,
+				// and nothing is written, in Keycloak or on the platform (ruling B of round 2, R3-3 and R3-4 of round 3).
+				res = leftResult{guessed: true, clientsLeft: true}
+			case res.guessed:
+				res = leftResult{done: true} // a guess that is not the Suite's, with nothing of it left there: done
+			case followedRealm(*x):
 				res = leftResult{unverified: true} // the record follows it, and its owner is not the Suite: CannotVerify
-			} else {
+			default:
 				res = leftResult{done: true} // only the spec named it: nothing of it was the Suite's
 			}
 		}
@@ -233,6 +250,27 @@ func (r *SuiteReconciler) revokePending(ctx context.Context, admin keycloak.Admi
 		}
 	}
 	return results
+}
+
+// refusal tells whether Keycloak refused: a 403, or a list that it filters for this token (NoView: a client without its attributes,
+// a list without the own client of the realm, an empty list), which does not change while the rights of the token stay. A verdict
+// at deletion, which releases the Suite with a Warning (S4 of round 4; lsn-main's final ruling of round 5, which narrows N8 of round
+// 3); never read as "none left" (U1). Any other error, an invalid answer included, holds until the bound.
+func refusal(err error) bool {
+	return errors.Is(err, keycloak.ErrForbidden)
+}
+
+// hasMark tells whether got carries the mark attribute, whatever its value: a present mark that is not the UID of the Suite is
+// another mark (RealmOwnership).
+func hasMark(got *keycloak.Realm) bool {
+	_, ok := got.Attributes[identity.StampAttribute]
+	return ok
+}
+
+// guessedLeftText is the fixed text of the clients of a Suite left in guesses (ruling B of round 2, R3-3 of round 3).
+func guessedLeftText(realms []string) string {
+	return "clients tagged with this Suite are left in the realms " + cappedNames(realms) + ", which carry no Suite UID: they " +
+		"may be another team's, and the operator writes nothing there; ask the owner of each realm (identity.md)"
 }
 
 // messageNames are the realms of pending that the messages name: a realm opened again only to check its kept clients is not one
@@ -335,35 +373,125 @@ func (r *SuiteReconciler) revocationGate(ctx context.Context, s *lasuitev1alpha1
 	return gate, orphans, nil
 }
 
-// revokeIn revokes the clients of a Suite in one realm that it left. keepIssuer, when set, applies the keep rule with that issuer of
-// the realm; secrets deletes the Secret of each client that it revokes. What Keycloak or the API server answers is in the result,
-// and the error in the log; owned says that Keycloak showed the realm tagged with the Suite exactly.
-func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm string,
-	gate map[string]string, keepIssuer string, secrets bool) leftResult {
+// guessedRealm tells whether realm is a guess of rec for s: an entry FromSpec of its record (the realm of its spec, looked at from
+// the spec only, saved or not, shown as the Suite's or not), of a Suite that does not use the managed identity of sp. A guess is
+// never written unless it is marked with the UID of the Suite (ruling B of the reviews of decision I, round 2, and its amendment
+// 2): a namespace given to another team keeps the realms of the former one, and a Suite of the new team that only connects never
+// made it. Only an entry without FromSpec makes a realm recorded.
+func guessedRealm(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord,
+	realm string) bool {
+	switch {
+	case identity.UsesManagedIdentity(s, sp):
+		return false
+	case rec == nil:
+		return realm == identity.RealmName(s) // no record at all: the realm of its spec is a guess too
+	}
+	i := slices.IndexFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == realm })
+	return i >= 0 && rec.Realms[i].FromSpec
+}
+
+// leftRealm reads a realm that a Suite left and tells, by the one ownership rule, whether its clients are the Suite's to revoke: nil
+// when they are (a recorded realm that carries no mark and is the Suite's is marked first), else the result to give. A guess
+// (guessedRealm) is revoked only when it is marked with the UID of the Suite: in the window or kept before v0.12, its clients are
+// listed, read only, and reported when some are left (ruling B).
+func (r *SuiteReconciler) leftRealm(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord, realm string) *leftResult {
 	log := logf.FromContext(ctx).WithValues("realm", realm)
-	owner := identity.Owner(s)
+	// A guess takes the verdict of a guess on every branch, an entry FromSpec that was shown as the Suite's or keeps clients included
+	// (R3-4 of round 3): written only when it carries the UID of the Suite, reported when clients of the Suite are left there.
+	guess := guessedRealm(s, sp, rec, realm)
 	got, err := admin.GetRealm(ctx, realm)
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
-		return leftResult{done: true}
+		return &leftResult{done: true}
 	case keycloak.RealmListRefused(err):
 		log.Info("a realm that the Suite left answers 404, and the operator sees no realm to confirm it", "error", err.Error())
-		return leftResult{unseen: true}
+		return &leftResult{unseen: true}
+	case guess && err != nil:
+		// No verdict on a guess (it would ask for rights on a realm that may be another team's): tried again; at deletion it holds
+		// the Suite until the bound, but for a refusal (403), which is the Warning of a look there and releases it (S4 of round 4).
+		log.Error(err, "cannot read a realm that only the spec of the Suite names")
+		return &leftResult{failed: true, guessed: true, hung: !keycloakAnswered(err), refused: refusal(err)}
 	case errors.Is(err, keycloak.ErrForbidden):
 		log.Error(err, "cannot read a realm that the Suite left")
-		return leftResult{unverified: true, refused: true}
+		return &leftResult{unverified: true, refused: true}
 	case err != nil:
 		log.Error(err, "cannot read a realm that the Suite left")
-		return leftResult{failed: true, hung: !keycloakAnswered(err)}
+		return &leftResult{failed: true, hung: !keycloakAnswered(err)}
+	case guess && (len(got.Attributes) == 0 || got.Owner() == identity.Owner(s)) && !hasMark(got):
+		// Its owner cannot be read, or it carries no mark: read only, its clients say whether a report is due. A mark that is
+		// present and empty is not a UID: another mark, done below with no report (a nit of round 4, identity.md).
+		if own, _ := realmOwnership(got, s, sp, rec); len(got.Attributes) > 0 && own == identity.MarkingNotBegun {
+			return &leftResult{notBegun: true}
+		}
+		log.Info("a realm that only the spec of the Suite names carries no Suite UID: nothing is written there")
+		return r.guessedClients(ctx, admin, s, realm)
 	case len(got.Attributes) == 0:
 		// Keycloak gives a realm without its attributes to a token that may not view it: its owner cannot be read (M7).
-		return leftResult{unverified: true}
-	case got.Owner() != owner:
+		return &leftResult{unverified: true}
+	case got.Owner() != identity.Owner(s):
 		// Tagged with another owner, or with none: nothing of it is the Suite's to revoke (no LegacyOwner, D2). The caller decides
 		// what that says: done for a realm that only the spec named; a realm that the record follows cannot be verified (S8 of
 		// lsn-main's review of a979a23f).
 		log.Info("a realm that the Suite left is not tagged with the Suite: its clients are left alone", "owner", capText(got.Owner()))
-		return leftResult{strange: true}
+		return &leftResult{strange: true, guessed: guess}
+	}
+	switch own, mark := realmOwnership(got, s, sp, rec); own {
+	case identity.NotOwned:
+		// Tagged with the Suite and marked by another Suite of this name, which this one is not (decision I), or kept before
+		// v0.12 once the marking is complete: nothing of it is the Suite's, and the caller tells it as for S8. A mark that is not
+		// a UID counts as another one (N7 of round 3): nothing is written, and a guess of it is done.
+		log.Info("a realm that the Suite left is not the Suite's: its clients are left alone",
+			"marked", got.Attributes[identity.StampAttribute] != "")
+		return &leftResult{strange: true, guessed: guess, markedOther: mark != identity.StampKeptBeforeV012}
+	case identity.MarkingNotBegun:
+		return &leftResult{notBegun: true}
+	case identity.OwnedUnmarked:
+		if guess {
+			return r.guessedClients(ctx, admin, s, realm) // never marked (ruling B)
+		}
+		if _, err := markRealm(ctx, admin, got, s); err != nil {
+			log.Error(err, "cannot mark a realm that the Suite left with the UID of the Suite")
+			return &leftResult{failed: true, hung: !keycloakAnswered(err) && !errors.Is(err, errMarkNotShown), owned: true}
+		}
+	}
+	return nil
+}
+
+// guessedClients lists, read only, the clients of a guess with no Suite UID (leftRealm), and tells whether clients tagged with the
+// Suite are left there, the identity sync client of Messages apart (revokeIdentitySync revokes it everywhere). Nothing is written in
+// Keycloak. A list that fails, a refusal (403) or an empty list included, is no verdict: on a live Suite it is tried again on each
+// pass (IdentityLeftover says that Keycloak did not answer); at deletion it holds the Suite until the bound, then the Suite is
+// released with a Warning (ruling B of round 2, R3-3 and N8 of round 3), but for a refusal (refusal: a 403 or an empty list), which
+// is the Warning of a look there and releases it at once (S4 of round 4, which narrows N8).
+func (r *SuiteReconciler) guessedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	realm string) *leftResult {
+	list, err := admin.ListClients(ctx, realm)
+	if err == nil && len(list) == 0 {
+		err = &keycloak.Error{Op: "list the clients of realm " + realm, Status: http.StatusOK, NoView: true,
+			Message: "an empty list of all the clients"} // never read as "none left"
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "cannot list the clients of a realm that only the spec of the Suite names", "realm", realm)
+		return &leftResult{failed: true, guessed: true, hung: !keycloakAnswered(err), refused: refusal(err)}
+	}
+	left := slices.ContainsFunc(list, func(c keycloak.OIDCClient) bool {
+		return c.Owner() == identity.Owner(s) && c.ClientID != identity.IdentitySyncClientID
+	})
+	return &leftResult{strange: true, guessed: true, clientsLeft: left}
+}
+
+// revokeIn revokes the clients of a Suite in one realm that it left. keepIssuer, when set, applies the keep rule with that issuer of
+// the realm; secrets deletes the Secret of each client that it revokes. What Keycloak or the API server answers is in the result,
+// and the error in the log; owned says that the realm is the Suite's by the one ownership rule (identity.RealmOwnership, with the
+// state of the marking on sp and the record rec): a realm that carries no mark and is the Suite's is marked with its UID first.
+func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord, realm string, gate map[string]string, keepIssuer string,
+	secrets bool) leftResult {
+	log := logf.FromContext(ctx).WithValues("realm", realm)
+	owner := identity.Owner(s)
+	if res := r.leftRealm(ctx, admin, s, sp, rec, realm); res != nil {
+		return *res
 	}
 	list, err := admin.ListClients(ctx, realm)
 	if err != nil {
@@ -596,7 +724,9 @@ func restoreUnchecked(rec *lasuitev1alpha1.IdentityRecord, reopened map[string][
 	for i := range rec.Realms {
 		x := &rec.Realms[i]
 		res, reached := results[x.Name]
-		if kept, ok := reopened[x.Name]; ok && (!reached || !res.done && !res.judged && !res.unverified) {
+		// A guess with no verdict (failed) is put back too: nothing of it was judged (a nit of round 4).
+		if kept, ok := reopened[x.Name]; ok && (!reached || !res.done && !res.judged && !res.unverified &&
+			(!res.guessed || res.failed)) {
 			x.Revoked, x.Kept = true, kept
 			delete(results, x.Name)
 		}
@@ -604,11 +734,13 @@ func restoreUnchecked(rec *lasuitev1alpha1.IdentityRecord, reopened map[string][
 }
 
 // revokeIdentitySync revokes the identity sync client of Messages that an operator before v0.12 made (serviceaccount-messages,
-// with manage-users), in the realm that the spec of the Suite names and in every realm of its record whose clients are not all
-// revoked: at once, with no gate, only a client tagged with the Suite exactly; then its Secret, which the Suite controls (F28,
-// user decision H, M1 of lsn-security's R11). Once it is gone everywhere, the record says so, and the operator asks no more. It
-// waits, without a call, for a platform that does not manage the realms (the None route prunes the copy), whose Keycloak is not
-// ready, or whose record names another Keycloak.
+// with manage-users), in the realm that the spec of the Suite names and in every realm of its record, a revoked one included
+// (syncRealms, R3-2 of round 3): at once, with no gate, only a client tagged with the Suite exactly; then its Secret, which the Suite controls (F28,
+// user decision H, M1 of lsn-security's R11). It reads no realm: the client goes whatever the mark or the tag of the realm (ruling A
+// of the reviews of decision I, round 2). It is an unused credential with manage-users that an operator issued, so no owner loses
+// anything, and leaving it keeps a live credential; it is the only write that a realm not the Suite's gets. Once a new strict list
+// shows it gone everywhere, the record says so, and the operator asks no more. It waits, without a call, for a platform that does
+// not manage the realms (the None route prunes the copy), whose Keycloak is not ready, or whose record names another Keycloak.
 func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
 	rec := s.Status.ManagedIdentity
@@ -616,6 +748,11 @@ func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1al
 		return 0, nil
 	}
 	if !identity.RealmsManaged(sp) {
+		return 0, nil
+	}
+	realms := syncRealms(s, rec)
+	if len(realms) == 0 {
+		// No realm to ask, so no list shows the client gone: the flag says a measure, never set on nothing (R5-1b of round 5).
 		return 0, nil
 	}
 	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); c == nil ||
@@ -631,34 +768,11 @@ func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1al
 	case why != "":
 		return keycloakPoll, nil
 	}
-	var realms []string
-	if name := identity.RealmName(s); len(name) <= maxRealmNameLength && name != keycloak.MasterRealm { // never master (M2)
-		realms = append(realms, name)
-	}
-	if rec != nil {
-		for _, x := range rec.Realms {
-			if !x.Revoked && !slices.Contains(realms, x.Name) {
-				realms = append(realms, x.Name)
-			}
-		}
-	}
 	log := logf.FromContext(ctx)
-	owner := identity.Owner(s)
-	var failed []string
-	unsure := false
-lookups:
-	for _, realm := range realms {
-		switch r.revokeSyncIn(ctx, admin, realm, owner) {
-		case syncUnsure:
-			unsure = true
-		case syncFailed:
-			failed = append(failed, realm)
-		case syncHung:
-			failed = append(failed, realm)
-			break lookups // a Keycloak that does not answer costs one timeout per pass
-		}
-	}
-	if len(failed) == 0 && unsure {
+	out := r.revokeSyncInRealms(ctx, admin, s, realms)
+	// A live Suite asks again for a refusal too: only its deletion releases on it (S4 of round 4).
+	failed := append(slices.Clone(out.failed), out.refused...)
+	if len(failed) == 0 && len(out.unsure) > 0 {
 		return identityRecheck, nil
 	}
 	if len(failed) > 0 {
@@ -681,6 +795,62 @@ lookups:
 	return 0, nil
 }
 
+// syncRealms are the realms where the identity sync client of s may be, until rec says that it is gone everywhere: the realm of its
+// spec, its default realm <namespace>-<name>, and every realm of rec, a realm whose other clients are revoked included (R3-2 of
+// round 3: a realm can be revoked while that client lives there), never master, each name within its bound. rec is the record on
+// the Keycloak of the platform, or nil.
+//
+// The default realm is there too (R5-1 of round 5): spec.identity.realm only goes from unset to set, on a deleting Suite too, by
+// the realm rule of SuiteSpec (R1-R6-1 of round 6: the rule of SuiteIdentity alone let it change through an object with no
+// spec.identity), so a Suite had only its default name and the one of its spec, and setting the realm (to master, or to a realm
+// that is not there) must not leave the client of the default realm unasked. A default name that is the realm of another Suite costs nothing to that Suite: the revoke
+// deletes only serviceaccount-messages tagged with this Suite exactly (ruling A of round 2, revokeSyncIn).
+func syncRealms(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord) []string {
+	var realms []string
+	add := func(name string) {
+		if len(name) <= maxRealmNameLength && name != keycloak.MasterRealm && !slices.Contains(realms, name) { // never master (M2)
+			realms = append(realms, name)
+		}
+	}
+	add(identity.RealmName(s))
+	add(identity.DefaultRealmName(s))
+	if rec != nil {
+		for _, x := range rec.Realms {
+			add(x.Name)
+		}
+	}
+	return realms
+}
+
+// syncRevoke is what revokeSyncInRealms found, by realm (S1 and S4 of round 4): failed, Keycloak failed (5xx, a transport error, no
+// answer, an invalid answer); refused, Keycloak refused (refusal: a 403, or a list filtered for this token); unsure, the realm answered 404 and the operator sees no
+// realm to confirm it.
+type syncRevoke struct {
+	failed, refused, unsure []string
+}
+
+// revokeSyncInRealms revokes the identity sync client of s in each of realms, and tells the realms by verdict. A Keycloak that does
+// not answer stops it at that realm, one timeout per pass: that realm and the ones after it, not reached, count as failed.
+func (r *SuiteReconciler) revokeSyncInRealms(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	realms []string) syncRevoke {
+	owner := identity.Owner(s)
+	var out syncRevoke
+	for i, realm := range realms {
+		switch r.revokeSyncIn(ctx, admin, realm, owner) {
+		case syncUnsure:
+			out.unsure = append(out.unsure, realm)
+		case syncRefused:
+			out.refused = append(out.refused, realm)
+		case syncFailed:
+			out.failed = append(out.failed, realm)
+		case syncHung:
+			out.failed = append(out.failed, realms[i:]...)
+			return out
+		}
+	}
+	return out
+}
+
 // syncVerdict is what revokeSyncIn found in one realm.
 type syncVerdict int
 
@@ -692,6 +862,8 @@ const (
 	syncUnsure
 	// syncFailed: Keycloak answered, and the client is not shown gone.
 	syncFailed
+	// syncRefused: Keycloak refused (refusal: a 403, or a list that it filters for this token).
+	syncRefused
 	// syncHung: Keycloak did not answer: the pass stops there.
 	syncHung
 )
@@ -704,8 +876,11 @@ const (
 func (r *SuiteReconciler) revokeSyncIn(ctx context.Context, admin keycloak.Admin, realm, owner string) syncVerdict {
 	log := logf.FromContext(ctx).WithValues("realm", realm)
 	failure := func(err error) syncVerdict {
-		if !keycloakAnswered(err) {
+		switch {
+		case !keycloakAnswered(err):
 			return syncHung
+		case refusal(err):
+			return syncRefused
 		}
 		return syncFailed
 	}
@@ -764,24 +939,48 @@ func sameIssuer(given, want string) bool {
 
 // leftWithoutAdmin is the half of the revocation that needs no Admin API, on a platform that no longer manages the realms (the None
 // route, user decision A): nothing is revoked in Keycloak, and the condition and the platform say so; the copies of the client
-// secrets that the Suite controls go once no app uses them.
+// secrets that the Suite controls go once no app uses them. A guess of rec (guessedRealm) may be another team's realm: its act is
+// to ask the owner, never a revoke by hand (R3-R5-1 of round 5, as guessedLeftText).
 func (r *SuiteReconciler) leftWithoutAdmin(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
-	realms []string, gate map[string]string) {
+	rec *lasuitev1alpha1.IdentityRecord, realms []string, gate map[string]string) {
 	if len(gate) == 0 {
 		r.pruneLeftSecrets(ctx, s)
 	}
-	setLeftover(s, lasuitev1alpha1.ReasonRealmsNotManaged, fmt.Sprintf("SuitePlatform %s no longer manages the realms: the "+
-		"operator cannot revoke the clients of this Suite in the realms %s; revoke them by hand in Keycloak (identity.md)",
-		sp.Name, cappedNames(realms)))
+	var followed, guesses []string
+	for _, name := range realms {
+		if guessedRealm(s, sp, rec, name) {
+			guesses = append(guesses, name)
+		} else {
+			followed = append(followed, name)
+		}
+	}
+	text := fmt.Sprintf("SuitePlatform %s no longer manages the realms: the operator cannot revoke the clients of this Suite", sp.Name)
+	if len(followed) > 0 {
+		text += " in the realms " + cappedNames(followed) + "; revoke them by hand in Keycloak"
+	}
+	if len(guesses) == 0 {
+		text += " (identity.md)" // the text before R3-R5-1, byte for byte
+	} else {
+		text += "; the realms " + cappedNames(guesses) + ", " + notManagedGuessText
+	}
+	setLeftover(s, lasuitev1alpha1.ReasonRealmsNotManaged, text)
 }
+
+// notManagedGuessText is the act of leftWithoutAdmin for a guess: a realm that only the spec names may be another team's.
+const notManagedGuessText = "which only the spec of this Suite names and which carry no Suite UID, may be another team's: ask the " +
+	"owner of each realm about the clients of this Suite there, if any (identity.md)"
 
 // pruneLeftSecrets deletes the client Secrets that a Suite that no longer manages a realm still controls: the oidc Secrets
 // (pruneClientSecrets with no wanted client) and the identity sync Secret of Messages. A failure is logged and reported by an event,
 // and fails nothing: the next pass tries again.
 func (r *SuiteReconciler) pruneLeftSecrets(ctx context.Context, s *lasuitev1alpha1.Suite) {
 	err := r.pruneClientSecrets(ctx, s, nil, nil)
-	if syncErr := r.deleteOwnSecret(ctx, s, clientSecretName(s, identity.IdentitySyncClientID)); syncErr != nil {
-		err = errors.Join(err, &pruneError{name: clientSecretName(s, identity.IdentitySyncClientID), err: syncErr})
+	// The Secret of the identity sync client of Messages goes only once the record says that its client is gone everywhere (N12 of
+	// round 3): a realm can be done here while that client still lives there (R3-2); revokeIdentitySync deletes it then.
+	if rec := s.Status.ManagedIdentity; rec != nil && rec.IdentitySyncRevoked {
+		if syncErr := r.deleteOwnSecret(ctx, s, clientSecretName(s, identity.IdentitySyncClientID)); syncErr != nil {
+			err = errors.Join(err, &pruneError{name: clientSecretName(s, identity.IdentitySyncClientID), err: syncErr})
+		}
 	}
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "cannot delete the Secrets of the clients of a realm that the Suite left")
@@ -845,16 +1044,22 @@ func keptElsewhere(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) 
 // verified, then the clients that wait for their apps.
 func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord, managed string, results map[string]leftResult,
 	orphans []string) {
-	var failed, unverified, unseen, waiting []string
+	var failed, noVerdict, guessed, unverified, unseen, notBegun, waiting []string
 	for _, realm := range slices.Sorted(maps.Keys(results)) {
 		res := results[realm]
 		switch {
+		case res.failed && res.guessed:
+			noVerdict = append(noVerdict, realm)
 		case res.failed:
 			failed = append(failed, realm)
+		case res.guessed && res.clientsLeft:
+			guessed = append(guessed, realm)
 		case res.unverified:
 			unverified = append(unverified, realm)
 		case res.unseen:
 			unseen = append(unseen, realm)
+		case res.notBegun:
+			notBegun = append(notBegun, realm)
 		}
 		for _, id := range res.waiting {
 			waiting = append(waiting, id+" in realm "+realm)
@@ -878,6 +1083,15 @@ func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 		}
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationFailed, "Keycloak did not revoke the clients of this Suite in the realms "+
 			cappedNames(failed)+": the operator log has the error, and the next pass tries again"+note)
+	case len(noVerdict) > 0:
+		// A guess on which Keycloak gave no verdict: never the text of a revocation, nor of clients left (N1 of round 4).
+		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "Keycloak gave no verdict on the realms "+cappedNames(noVerdict)+
+			", which only the spec of this Suite names and which carry no Suite UID: the operator writes nothing there, and the "+
+			"next pass asks again (identity.md)"+note)
+	case len(guessed) > 0:
+		// A guess with clients of the Suite left: said on the Suite only, never on the platform, whose bounded list a team must not
+		// fill (R3-3 of round 3; the rule of the R11 that a case a team controls gives no entry).
+		setLeftover(s, lasuitev1alpha1.ReasonCannotVerify, guessedLeftText(guessed)+note)
 	case len(unverified) > 0:
 		// Keycloak refused to show a realm with its owner, its clients, or the secret of a client (N2 of the R11 verdict on 11fc4df1).
 		setLeftover(s, lasuitev1alpha1.ReasonCannotVerify, "the operator cannot read the realms "+cappedNames(unverified)+
@@ -888,6 +1102,10 @@ func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 		// 72625407). The cluster admin who checked it may mark it revoked in the record (identity.md).
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "the realms "+cappedNames(unseen)+" were not found, and the "+
 			"operator cannot confirm it: its client sees no realm in Keycloak; it checks again (identity.md)"+note)
+	case len(notBegun) > 0:
+		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "the realms "+cappedNames(notBegun)+" carry no Suite UID, and the "+
+			"platform has not begun to mark the realms of its Suites on its Keycloak: the operator revokes nothing there until it "+
+			"has"+note)
 	case len(waiting) > 0:
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "the clients "+cappedNames(waiting)+" are revoked once the "+
 			"apps that use them run on the Secrets that the Suite gives now"+note)

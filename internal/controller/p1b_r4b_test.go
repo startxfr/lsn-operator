@@ -127,7 +127,9 @@ func TestRevA4FreshTransportSwapFailsTheDelete(t *testing.T) {
 	for len(rec.Events) > 0 {
 		evs = append(evs, <-rec.Events)
 	}
-	if !strings.Contains(strings.Join(evs, "\n"), "IdentityNotChecked") || readerReads == 0 {
+	// Adapted (M2 of round 4 of decision I): the Suite has no record, so the identity sync client of Messages may live in its realm,
+	// and a deletion with no Admin API client holds with the fixed Warning IdentityCleanupWaiting that says so.
+	if !strings.Contains(strings.Join(evs, "\n"), "IdentityCleanupWaiting") || readerReads == 0 {
 		t.Errorf("the failed re-read of another object is not said: events %q, reads %d", evs, readerReads)
 	}
 }

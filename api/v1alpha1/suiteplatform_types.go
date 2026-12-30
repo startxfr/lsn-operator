@@ -450,9 +450,11 @@ type SuitePlatformStatus struct {
 	// +kubebuilder:validation:XValidation:rule="oldSelf != 'https' || self == 'https' || self == 'httpsOnly'",message="the transport never goes back from https"
 	// +optional
 	IdentityTransport string `json:"identityTransport,omitempty"`
-	// IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not
-	// clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the
-	// Suite named another Keycloak): the newest first, at most 32. On the Keycloak that the platform names now, the cluster admin
+	// IdentityResiduals is what Suites left in the Keycloak of this platform, because the operator could not clean it up: deleted
+	// Suites (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the Suite named
+	// another Keycloak), and live Suites whose record names another Keycloak (RecordMismatch, EndpointChanged); only in realms that
+	// their record names, or that a read of that very pass showed marked with their UID, never in a realm that only the spec of a
+	// Suite names (identity.md): the newest first, at most 32. On the Keycloak that the platform names now, the cluster admin
 	// revokes by hand the clients of an entry, then removes it (kubectl patch --subresource=status). An entry RecordMismatch or
 	// EndpointChanged names realms recorded on another Keycloak: a residual for the owner of that Keycloak, nothing through a
 	// former URL; once it is noted for that owner, remove the entry only, nothing in Keycloak (an entry EndpointChanged may be a
@@ -467,6 +469,36 @@ type SuitePlatformStatus struct {
 	// +kubebuilder:validation:Maximum=1000000000
 	// +optional
 	IdentityResidualsDropped int64 `json:"identityResidualsDropped,omitempty"`
+	// IdentityStamping is where the operator stands in marking the realms of the Suites of this platform with the UID of their
+	// Suite (the realm attribute lasuite.startx.fr/suite-uid). key names the Keycloak it holds for, since is when the marking began
+	// on that Keycloak (the earliest of that time, of identityFirstStart and of the first start of every other SuitePlatform on that
+	// Keycloak), and complete says that every realm that a Suite of the platform names was read again with its mark. Only the operator writes it, once per Keycloak, and never takes complete back; another Keycloak starts
+	// again. The annotations lasuite.startx.fr/identity-stamping-since and lasuite.startx.fr/identity-stamps-complete mirror it
+	// for a restore that drops the status (identity.md).
+	// +optional
+	IdentityStamping *IdentityStamping `json:"identityStamping,omitempty"`
+	// IdentityFirstStart is when the first pass of an operator v0.12 on this platform began, whatever its Keycloak: the earliest of
+	// that time and of the first start of every other SuitePlatform of the cluster, whatever its Keycloak, from a whole list that
+	// shows this platform. Only the operator writes it, once, and never moves it, a change of Keycloak included: a Suite created
+	// after it never takes a realm with no mark without the entry of the cluster admin. The annotation
+	// lasuite.startx.fr/identity-first-start mirrors it; a value of that annotation later than now counts as absent (identity.md).
+	// +optional
+	IdentityFirstStart *metav1.Time `json:"identityFirstStart,omitempty"`
+}
+
+// IdentityStamping is the marking of the realms of the Suites of a platform with the UID of their Suite, on one Keycloak.
+type IdentityStamping struct {
+	// Key is the first 32 hexadecimal digits of the SHA-256 of the Keycloak key of the platform (the endpoint of the records).
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	Key string `json:"key"`
+	// Since is when the operator began to mark the realms on that Keycloak. A realm with no mark is taken without the entry of
+	// the cluster admin only by a Suite created more than 2 minutes before the earlier of it and identityFirstStart (the margin for
+	// the clocks), and only until complete.
+	Since metav1.Time `json:"since"`
+	// Complete is true once every realm that a Suite of the platform names was read again with its mark, or shown as not the
+	// Suite's to mark.
+	// +optional
+	Complete bool `json:"complete,omitempty"`
 }
 
 // IdentityResidual is what a deleted Suite left in a Keycloak.
@@ -477,7 +509,8 @@ type IdentityResidual struct {
 	// Realm is the realm where its clients are left.
 	// +kubebuilder:validation:MaxLength=255
 	Realm string `json:"realm"`
-	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, EndpointChanged, RealmsNotManaged or NotEnrolled.
+	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, EndpointChanged, RealmsNotManaged, NotEnrolled or
+	// MarkingNotBegun.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 	// Time is when the Suite was released.

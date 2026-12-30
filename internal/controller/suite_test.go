@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -64,6 +65,8 @@ var _ = BeforeSuite(func() {
 			filepath.Join("testdata", "crds"),
 		},
 		ErrorIfCRDPathMissing: true,
+		// envtest waits 10 s by default for the CRDs to show as API resources: on a loaded host the BeforeSuite failed there (round 6).
+		CRDInstallOptions: envtest.CRDInstallOptions{MaxTime: 2 * time.Minute},
 		// Never the cluster of the current kube context, whatever USE_EXISTING_CLUSTER says (S4 of lsn-main's verdict on fb0caa75).
 		UseExistingCluster: noExistingCluster(),
 	}

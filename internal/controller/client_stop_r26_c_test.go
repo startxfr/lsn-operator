@@ -262,6 +262,9 @@ var revc26Known = []string{
 	"a marker names a url or a resource, not the data behind it, and whoever may write the secret may " +
 		"write that annotation too, with a url of their choice: never take the former url from the " +
 		"annotation or from a note of the operator.",
+	// Read on round 6 by lsn-main and lsn-security: a residual for the owner of the former Keycloak, no act there.
+	"after a change of keycloak, the clients left in the realms of the former one are a residual for its " +
+		"owner, as in [cleaning up by hand](#cleaning-up-by-hand).",
 	"an entry recordmismatch is a residual for the owner of that other keycloak, nothing through a " +
 		"former url: remove it once its residual is noted for the owner of that other keycloak;",
 	"if the admin that this platform's operator uses on this keycloak may share its password with a " +
@@ -560,13 +563,14 @@ var revc26Whole = map[string]string{
 		"service-account user is disabled: a stop, most likely; ask who did it, and never enable that user " +
 		"to unblock the move (it lifts the stop for every platform still on v0.5 on that Keycloak, other " +
 		"clusters' included); the operator moves nothing (identity.md, A client of v0.5 that waits)",
+	// Adapted (S2 of round 4 of decision I): a look may be another team's realm, so the Warning asks its owner.
 	"the Warning 1 of RealmsNotManaged": "Warning IdentityNotChecked the operator could not look at the realms fake-spec-realm that only the " +
-		"spec of this Suite names (fake why): revoke its clients there by hand, if any (identity.md)",
+		"spec of this Suite names (fake why): ask the owner of each realm about the clients of this Suite there, if any (identity.md)",
 	"the Warning 2 of RealmsNotManaged": "Warning IdentityLeftInKeycloak the operator does not clean up all the clients of this Suite in the " +
 		"realms fake-held-realm (fake why): they are recorded in status.identityResiduals of SuitePlatform " +
 		"dev; revoke them by hand (identity.md)",
 	"the Warning 1 of Unreachable": "Warning IdentityNotChecked the operator could not look at the realms fake-spec-realm that only the " +
-		"spec of this Suite names (fake why): revoke its clients there by hand, if any (identity.md)",
+		"spec of this Suite names (fake why): ask the owner of each realm about the clients of this Suite there, if any (identity.md)",
 	"the Warning 2 of Unreachable": "Warning IdentityLeftInKeycloak the operator does not clean up all the clients of this Suite in the " +
 		"realms fake-held-realm (fake why): they are recorded in status.identityResiduals of SuitePlatform " +
 		"dev; revoke them by hand (identity.md)",
